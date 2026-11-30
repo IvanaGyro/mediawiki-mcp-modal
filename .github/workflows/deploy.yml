@@ -33,7 +33,6 @@ jobs:
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-      MCP_BASE_URL: ${{ vars.MCP_BASE_URL }}
       DEPLOY_REVISION: ${{ github.sha }}
       REQUESTED_DIGEST: ${{ inputs.digest }}
     steps:
@@ -41,20 +40,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install Modal SDK and deployment dependencies
+        run: python -m pip install -r requirements.txt
       - name: Resolve release and compare deployed version
         id: release
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$MCP_BASE_URL" ]]; then
-            echo "::error::Set repository Actions variable MCP_BASE_URL to your Modal HTTPS origin (without /mcp)"
-            exit 1
-          fi
           digest="${REQUESTED_DIGEST:-$(docker buildx imagetools inspect ghcr.io/professionalwiki/mediawiki-mcp-server:latest | awk '/^Digest:/ {print $2; exit}')}"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "UPSTREAM_DIGEST=$digest" >> "$GITHUB_ENV"
-          previous=$(curl -fsS --max-time 45 "$MCP_BASE_URL/healthz" || true)
-          if jq -e '.status == "ok"' <<< "$previous" >/dev/null 2>&1; then
+          previous=$(python scripts/modal-release.py)
+          if jq -e '.exists == true' <<< "$previous" >/dev/null 2>&1; then
             echo "previous=true" >> "$GITHUB_OUTPUT"
           fi
           if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]] && jq -e --arg d "$digest" --arg r "$DEPLOY_REVISION" '.upstream_digest == $d and .revision == $r' <<< "$previous" >/dev/null 2>&1; then
@@ -68,7 +65,6 @@ jobs:
       - name: Install deployment dependencies
         if: steps.release.outputs.skip != 'true'
         run: |
-          python -m pip install -r requirements.txt
           python -m compileall -q *.py scripts
       - name: Real candidate preflight (no wiki edits)
         if: steps.release.outputs.skip != 'true'

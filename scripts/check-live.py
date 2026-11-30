@@ -4,15 +4,17 @@ import sys
 import time
 import httpx
 
-base = os.environ["MCP_BASE_URL"].rstrip("/")
+from importlib import import_module
+read_release = import_module("modal-release").read_release
+base = None
 digest = os.environ["UPSTREAM_DIGEST"]
 rev = os.environ["DEPLOY_REVISION"]
 for attempt in range(8):
     try:
         with httpx.Client(timeout=45) as c:
-            h = c.get(base + "/healthz")
-            h.raise_for_status()
-            assert h.json()["upstream_digest"] == digest and h.json()["revision"] == rev
+            release = read_release()
+            assert release["upstream_digest"] == digest and release["revision"] == rev
+            base = release["url"].rstrip("/")
             res = c.post(base+"/mcp", headers={"Accept":"application/json, text/event-stream"},
                 json={"jsonrpc":"2.0","id":1,"method":"tools/list"})
             assert res.status_code == 401

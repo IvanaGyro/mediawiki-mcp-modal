@@ -23,37 +23,33 @@ def backend_transport():
 
 def build_auth(*, state_dir=None, volume_commit=True):
     from pathlib import Path
-    mode = os.environ.get("MCP_AUTH_MODE", "passphrase").strip().lower()
-    if mode == "github":
-        from github_auth import build_github_auth
-        return build_github_auth(state_dir=state_dir, volume_commit=volume_commit)
-    if mode == "passphrase":
-        from passphrase_oauth import PassphraseOAuthProvider
-        return PassphraseOAuthProvider(
-            passphrase=os.environ.get("MCP_AUTH_PASSPHRASE", ""),
-            state_file=Path(state_dir) / "passphrase-state.enc" if state_dir else None,
-            volume_commit=volume_commit,
-        )
-    raise ValueError("MCP_AUTH_MODE must be github or passphrase")
+    from oauth_support import base_url
+    from github_auth import GitHubLogin
+    from passphrase_oauth import UnifiedOAuthProvider
+    github_keys = ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "MCP_GITHUB_ALLOWED_USER_ID", "MCP_OAUTH_SIGNING_KEY")
+    values = [os.environ.get(k, "").strip() for k in github_keys]
+    github = None
+    if any(values):
+        missing = [k for k, v in zip(github_keys, values) if not v]
+        if missing:
+            raise ValueError("Incomplete GitHub OAuth settings: " + ", ".join(missing))
+        github = GitHubLogin(*values[:3], base_url=base_url())
+    passphrase = os.environ.get("MCP_AUTH_PASSPHRASE") or None
+    return UnifiedOAuthProvider(passphrase, github=github, signing_key=values[3] or None,
+        state_file=Path(state_dir) / "state.enc" if state_dir else None,
+        volume_commit=volume_commit)
 
 def build_server(provider):
     from fastmcp.server import create_proxy
-    from starlette.responses import JSONResponse
     proxy = create_proxy(backend_transport(), name="Sky Fandom Wiki MCP", auth=provider)
 
-    # The GitHub OAuthProxy supplies its own consent route.
-    from passphrase_oauth import PassphraseOAuthProvider
-    if isinstance(provider, PassphraseOAuthProvider):
-        @proxy.custom_route("/consent", methods=["GET", "POST"])
-        async def consent(request):
-            return await provider.consent(request)
+    @proxy.custom_route("/consent", methods=["GET", "POST"])
+    async def consent(request):
+        return await provider.consent(request)
 
-    @proxy.custom_route("/healthz", methods=["GET"])
-    async def health(request):
-        return JSONResponse({
-            "status": "ok",
-            "upstream_digest": os.environ["UPSTREAM_DIGEST"],
-            "revision": os.environ["DEPLOY_REVISION"],
-        }, headers={"Cache-Control": "no-store"})
+    if provider.github is not None:
+        @proxy.custom_route("/auth/callback", methods=["GET"])
+        async def github_callback(request):
+            return await provider.github_callback(request)
 
     return proxy

@@ -10,7 +10,8 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 async def run():
-    from oauth_support import BASE_URL
+    from oauth_support import base_url
+    BASE_URL = base_url()
     from passphrase_oauth import PassphraseOAuthProvider, SCOPE
     from wiki_proxy import build_server
 

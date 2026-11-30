@@ -5,10 +5,9 @@ import re
 from pathlib import Path
 import modal
 
-from oauth_support import AUTH_VOLUME, BASE_URL
+from oauth_support import AUTH_VOLUME, APP_NAME, deployed_url
 
 ROOT = Path(__file__).resolve().parent
-APP_NAME = "mediawiki-mcp-modal"
 app = modal.App(APP_NAME)
 digest = os.environ.get("UPSTREAM_DIGEST", "")
 revision = os.environ.get("DEPLOY_REVISION", "")
@@ -22,7 +21,7 @@ image = (
     .add_local_dir(str(ROOT / "upstream"), remote_path="/opt/mediawiki", copy=True)
     .run_commands("cd /opt/mediawiki && npm ci --omit=dev --ignore-scripts")
     .add_local_file(str(ROOT / "config.json"), "/opt/mediawiki/config.json", copy=True)
-    .env({"UPSTREAM_DIGEST": digest, "DEPLOY_REVISION": revision, "MCP_BASE_URL": BASE_URL})
+    .env({"UPSTREAM_DIGEST": digest, "DEPLOY_REVISION": revision})
     .add_local_python_source("oauth_support", "passphrase_oauth", "github_auth", "wiki_proxy", "smoke_test")
 )
 runtime_secret = modal.Secret.from_name("mediawiki-mcp-auth", required_keys=[
@@ -35,6 +34,7 @@ runtime_secret = modal.Secret.from_name("mediawiki-mcp-auth", required_keys=[
 @modal.concurrent(max_inputs=8)
 @modal.asgi_app()
 def mcp_web():
+    os.environ["MCP_BASE_URL"] = deployed_url()
     from wiki_proxy import build_server, build_auth
     provider = build_auth()
     return build_server(provider).http_app(stateless_http=True, json_response=True)
@@ -43,6 +43,7 @@ def mcp_web():
               timeout=240, region="us-east")
 def preflight():
     # Isolated temporary OAuth state. Never publishes a wiki edit.
+    os.environ["MCP_BASE_URL"] = "https://preflight.invalid"
     import asyncio
     import tempfile
     from smoke_test import run
@@ -51,3 +52,9 @@ def preflight():
         build_auth(state_dir=directory, volume_commit=False)
         asyncio.run(run())
     print("PASS: OAuth, anonymous denial, upstream discovery and both Wiki identities")
+
+@app.function(image=modal.Image.debian_slim(python_version="3.12"),
+              cpu=0.125, memory=128, timeout=30, region="us-east")
+def release_info():
+    # Called only via authenticated Modal SDK; not a public web endpoint.
+    return {"upstream_digest": digest, "revision": revision}

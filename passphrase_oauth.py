@@ -35,9 +35,9 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 
-from oauth_support import AUTH_VOLUME, BASE_URL
+from oauth_support import AUTH_VOLUME, base_url as get_base_url
+from mcp.server.auth.provider import TokenError
 
-RESOURCE = BASE_URL.rstrip("/") + "/mcp"
 SCOPE = "wiki"
 AUTH_CODE_TTL_SECONDS = 300
 CONSENT_TTL_SECONDS = 300
@@ -73,21 +73,27 @@ def _chatgpt_callback(uri: str) -> bool:
     )
 
 
-class PassphraseOAuthProvider(InMemoryOAuthProvider):
-    """OAuth Authorization Server with explicit user consent and disk recovery."""
+class UnifiedOAuthProvider(InMemoryOAuthProvider):
+    """One MCP OAuth issuer with selectable identity methods and durable state."""
 
     def __init__(
         self,
-        passphrase: str,
+        passphrase: str | None,
         *,
-        base_url: str = BASE_URL,
+        base_url: str | None = None,
+        github=None,
+        signing_key: str | None = None,
         state_file: Path | None = None,
         volume_commit: bool = True,
         allowed_redirect_hosts: frozenset[str] = frozenset({"chatgpt.com"}),
-        legacy_bearer: str | None = None,
     ) -> None:
-        if len(passphrase) < 32:
+        base_url = base_url or get_base_url()
+        if passphrase is not None and len(passphrase) < 32:
             raise ValueError("MCP_AUTH_PASSPHRASE needs at least 32 characters")
+        if github is None and passphrase is None:
+            raise ValueError("At least one authentication method must be configured")
+        if github is not None and (not signing_key or len(signing_key) < 32):
+            raise ValueError("MCP_OAUTH_SIGNING_KEY needs at least 32 characters")
         super().__init__(
             base_url=base_url,
             client_registration_options=ClientRegistrationOptions(
@@ -100,16 +106,17 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
         )
         self.resource = base_url.rstrip("/") + "/mcp"
         self.owner_subject = "mediawiki-owner"
-        self._passphrase_digest = hashlib.sha256(passphrase.encode()).digest()
-        # Optional temporary migration support for the existing development
-        # bearer. Kept only while MCP_AUTH_MODE is static-dev.
-        self._legacy_bearer_digest = (
-            hashlib.sha256(legacy_bearer.encode()).digest()
-            if legacy_bearer is not None else None
+        self._passphrase_digest = hashlib.sha256(passphrase.encode()).digest() if passphrase is not None else None
+        self.github = github
+        self._github_sessions: dict[str, dict] = {}
+        # Retain the old passphrase-only encryption key for migration.
+        material = ("mediawiki-selfhosted-oauth-state-v1:" + passphrase) if github is None else (
+            "mediawiki-unified-oauth-v1:" + base_url + ":" + github.verifier.allowed_id + ":" + signing_key
+            + ":" + (hashlib.sha256(passphrase.encode()).hexdigest() if passphrase is not None else "no-passphrase")
         )
-        self._fernet = Fernet(base64.urlsafe_b64encode(
-            hashlib.sha256(("mediawiki-selfhosted-oauth-state-v1:" + passphrase).encode()).digest()
-        ))
+        self._fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(material.encode()).digest()))
+        if github is not None and state_file is None:
+            state_file = STATE_FILE.with_name("unified-" + hashlib.sha256(material.encode()).hexdigest()[:24] + ".enc")
         self._state_file = state_file or STATE_FILE
         self._volume_commit = volume_commit
         self._redirect_hosts = allowed_redirect_hosts
@@ -131,6 +138,7 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
             "a2r": self._access_to_refresh_map,
             "r2a": self._refresh_to_access_map,
             "pending": self._pending,
+            "github_sessions": self._github_sessions,
         }
 
     def _restore(self) -> None:
@@ -173,12 +181,16 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
             k: v for k, v in data.get("r2a", {}).items()
             if k in self.refresh_tokens and v in self.access_tokens
         }
+        self._github_sessions = {k:v for k,v in data.get("github_sessions", {}).items() if v.get("expires_at", 0) > now}
         self._pending = {
             k: v for k, v in data.get("pending", {}).items()
             if v.get("expires_at", 0) > now
         }
 
     async def _persist(self) -> None:
+        now = time.time()
+        self._github_sessions = {k:v for k,v in self._github_sessions.items() if v["expires_at"] > now}
+        self._pending = {k:v for k,v in self._pending.items() if v["expires_at"] > now}
         self._state_file.parent.mkdir(parents=True, exist_ok=True)
         raw = json.dumps(self._snapshot(), separators=(",", ":")).encode()
         ciphertext = self._fernet.encrypt(raw)
@@ -258,6 +270,12 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
             ):
                 return HTMLResponse("Invalid authorization request", status_code=400)
             client_id = html.escape(pending["client_id"])
+            methods = ""
+            if self.github is not None:
+                methods += '<button name="decision" value="github" formnovalidate>Sign in with GitHub</button>'
+            if self._passphrase_digest is not None:
+                methods += ('<label>Private passphrase<input type="password" name="passphrase" required autocomplete="off"></label>'
+                            '<button name="decision" value="approve">Authorize</button>')
             form = (
                 '<!doctype html><html lang="en"><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -273,9 +291,7 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
                 '<form method="post" action="/consent">'
                 '<input type="hidden" name="handle" value="' + html.escape(handle) + '">'
                 '<input type="hidden" name="csrf" value="' + html.escape(csrf) + '">'
-                '<label>Private passphrase<input type="password" name="passphrase" '
-                'required autocomplete="off"></label>'
-                '<button name="decision" value="approve">Authorize</button>'
+                + methods +
                 '<button name="decision" value="deny" formnovalidate>Cancel</button>'
                 '</form></html>'
             )
@@ -286,7 +302,7 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
             })
             response.set_cookie(
                 "modal_oauth_csrf", csrf, secure=True, httponly=True,
-                samesite="lax", max_age=CONSENT_TTL_SECONDS, path="/consent"
+                samesite="lax", max_age=CONSENT_TTL_SECONDS, path="/"
             )
             return response
 
@@ -320,68 +336,125 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
                                            error="access_denied", state=params.state),
                     status_code=303,
                 )
-            if decision != "approve" or not hmac.compare_digest(
+            if decision == "github" and self.github is not None:
+                if pending.get("github_state"):
+                    return HTMLResponse("GitHub sign-in already started; restart authorization", status_code=400)
+                state = secrets.token_urlsafe(32)
+                url, verifier = self.github.begin(state)
+                pending["github_state"] = state
+                pending["github_verifier"] = verifier
+                await self._persist()
+                return RedirectResponse(url, status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+            if decision != "approve" or self._passphrase_digest is None or not hmac.compare_digest(
                 hashlib.sha256(supplied.encode()).digest(), self._passphrase_digest
             ):
                 pending["attempts"] += 1
                 await self._persist()
                 return HTMLResponse("Invalid passphrase or decision", status_code=403)
 
-            client = await self.get_client(pending["client_id"])
-            if client is None:
-                return HTMLResponse("Client no longer valid", status_code=400)
-            # InMemoryOAuthProvider requires authorization clients to be
-            # registered. CIMD clients are validated by the CIMD manager, so
-            # only register them temporarily during the code-generation call.
-            cimd = _safe_chatgpt_cimd(pending["client_id"])
+            return await self._approve(handle, pending, self.owner_subject)
+
+    async def github_callback(self, request: Request):
+        if self.github is None:
+            return HTMLResponse("GitHub sign-in is disabled", status_code=404)
+        state = request.query_params.get("state", "")
+        code = request.query_params.get("code", "")
+        csrf = request.cookies.get("modal_oauth_csrf", "")
+        if not state or not code or not csrf:
+            return HTMLResponse("Invalid GitHub authorization", status_code=403)
+        async with self._lock:
+            match = next(((k, v) for k, v in self._pending.items()
+                          if v.get("github_state") == state), None)
+            if match is None:
+                return HTMLResponse("Invalid or used GitHub authorization", status_code=403)
+            handle, pending = match
+            if pending["expires_at"] <= time.time() or not hmac.compare_digest(
+                pending["csrf_hash"], hashlib.sha256(csrf.encode()).hexdigest()
+            ):
+                return HTMLResponse("Invalid GitHub authorization session", status_code=403)
+            verifier = pending.pop("github_verifier")
+            pending.pop("github_state")
+            await self._persist()  # Consume state before the external code exchange.
+        credential = await self.github.exchange(code, verifier)
+        async with self._lock:
+            if self._pending.get(handle) is not pending or pending["expires_at"] <= time.time():
+                return HTMLResponse("Authorization expired", status_code=403)
+            if credential is None:
+                del self._pending[handle]
+                await self._persist()
+                return HTMLResponse("GitHub account is not authorized", status_code=403)
+            subject = "github:" + secrets.token_urlsafe(32)
+            self._github_sessions[subject] = {"credential": credential, "expires_at": time.time() + REFRESH_TTL_SECONDS}
+            return await self._approve(handle, pending, subject)
+
+    async def _approve(self, handle, pending, subject):
+        # Caller holds the lock; only a successfully verified identity reaches here.
+        params = AuthorizationParams.model_validate(pending["params"])
+        client = await self.get_client(pending["client_id"])
+        if client is None:
+            return HTMLResponse("Client no longer valid", status_code=400)
+        cimd = _safe_chatgpt_cimd(pending["client_id"])
+        if cimd:
+            self.clients[client.client_id] = client
+        try:
+            redirect = await super().authorize(client, params)
+        finally:
             if cimd:
-                self.clients[client.client_id] = client
-            try:
-                redirect = await super().authorize(client, params)
-            finally:
-                if cimd:
-                    self.clients.pop(client.client_id, None)
-            code = parse_qs(urlparse(redirect).query).get("code", [None])[0]
-            if not code or code not in self.auth_codes:
-                raise RuntimeError("Failed to create authorization code")
-            self.auth_codes[code].resource = self.resource
-            self.auth_codes[code].subject = self.owner_subject
-            del self._pending[handle]
-            await self._persist()
+                self.clients.pop(client.client_id, None)
+        code = parse_qs(urlparse(redirect).query).get("code", [None])[0]
+        if not code or code not in self.auth_codes:
+            raise RuntimeError("Failed to create authorization code")
+        self.auth_codes[code].resource = self.resource
+        self.auth_codes[code].subject = subject
+        del self._pending[handle]
+        await self._persist()
         response = RedirectResponse(redirect, status_code=303,
-                                    headers={"Cache-Control": "no-store"})
-        response.delete_cookie("modal_oauth_csrf", path="/consent")
+                                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        response.delete_cookie("modal_oauth_csrf", path="/")
         return response
+
+    async def _valid_subject(self, subject):
+        if subject == self.owner_subject:
+            return self._passphrase_digest is not None
+        session = self._github_sessions.get(subject)
+        if self.github is None or session is None or session["expires_at"] <= time.time():
+            return False
+        # Recheck immutable owner ID and upstream revocation on every protected call.
+        return await self.github.verifier.verify_token(session["credential"]) is not None
 
     async def exchange_authorization_code(self, client, authorization_code):
         async with self._lock:
+            subject = authorization_code.subject
+            if (authorization_code.resource != self.resource
+                or authorization_code.code not in self.auth_codes
+                or not await self._valid_subject(subject)):
+                raise TokenError("invalid_grant", "Identity no longer authorized")
             result = await super().exchange_authorization_code(client, authorization_code)
-            access = self.access_tokens[result.access_token]
-            access.resource = self.resource
-            access.subject = self.owner_subject
-            access.claims = {"sub": self.owner_subject, "iss": str(self.base_url).rstrip("/")}
-            refresh = self.refresh_tokens[result.refresh_token]
-            refresh.resource = self.resource
-            refresh.subject = self.owner_subject
-            refresh.expires_at = int(time.time() + REFRESH_TTL_SECONDS)
+            self._bind_tokens(result, subject)
             await self._persist()
             return result
 
+    def _bind_tokens(self, result, subject):
+        access = self.access_tokens[result.access_token]
+        access.resource = self.resource
+        access.subject = subject
+        access.claims = {"sub": subject, "iss": str(self.base_url).rstrip("/")}
+        refresh = self.refresh_tokens[result.refresh_token]
+        refresh.resource = self.resource
+        refresh.subject = subject
+        refresh.expires_at = int(time.time() + REFRESH_TTL_SECONDS)
+        if subject in self._github_sessions:
+            refresh.expires_at = min(refresh.expires_at, int(self._github_sessions[subject]["expires_at"]))
+
     async def exchange_refresh_token(self, client, refresh_token, scopes):
-        if refresh_token.resource != self.resource or refresh_token.subject != self.owner_subject:
-            raise ValueError("Invalid refresh token resource or owner")
         async with self._lock:
+            subject = refresh_token.subject
+            if (refresh_token.resource != self.resource
+                or refresh_token.token not in self.refresh_tokens
+                or not await self._valid_subject(subject)):
+                raise TokenError("invalid_grant", "Identity no longer authorized")
             result = await super().exchange_refresh_token(client, refresh_token, scopes)
-            self.access_tokens[result.access_token].resource = self.resource
-            self.access_tokens[result.access_token].subject = self.owner_subject
-            self.access_tokens[result.access_token].claims = {
-                "sub": self.owner_subject, "iss": str(self.base_url).rstrip("/")
-            }
-            self.refresh_tokens[result.refresh_token].resource = self.resource
-            self.refresh_tokens[result.refresh_token].subject = self.owner_subject
-            self.refresh_tokens[result.refresh_token].expires_at = int(
-                time.time() + REFRESH_TTL_SECONDS
-            )
+            self._bind_tokens(result, subject)
             await self._persist()
             return result
 
@@ -391,23 +464,11 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
             await self._persist()
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        if self._legacy_bearer_digest is not None and hmac.compare_digest(
-            hashlib.sha256(token.encode()).digest(), self._legacy_bearer_digest
-        ):
-            return AccessToken(
-                token=token,
-                client_id="legacy-dev-client",
-                scopes=[SCOPE],
-                expires_at=int(time.time() + 3600),
-                resource=self.resource,
-                subject=self.owner_subject,
-                claims={"sub": self.owner_subject},
-            )
         verified = await super().verify_token(token)
         if (
             verified is None
             or verified.resource != self.resource
-            or verified.subject != self.owner_subject
+            or not await self._valid_subject(verified.subject)
             or SCOPE not in verified.scopes
         ):
             return None
@@ -441,3 +502,6 @@ class PassphraseOAuthProvider(InMemoryOAuthProvider):
             else:
                 updated.append(route)
         return updated
+
+# Backward-compatible class name for existing isolated protocol smoke tests.
+PassphraseOAuthProvider = UnifiedOAuthProvider

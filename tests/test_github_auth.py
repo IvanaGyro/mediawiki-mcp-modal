@@ -4,7 +4,7 @@ from unittest.mock import patch
 import tempfile
 
 import httpx
-from github_auth import GitHubOwnerVerifier, owner_id, build_github_auth
+from github_auth import GitHubOwnerVerifier, owner_id
 from wiki_proxy import build_auth
 
 class GitHubAuthTests(unittest.IsolatedAsyncioTestCase):
@@ -38,20 +38,20 @@ class GitHubAuthTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     owner_id(value)
 
-    def test_unknown_mode_fails_closed(self):
-        with patch.dict(os.environ, {"MCP_AUTH_MODE": "none"}):
+    def test_no_methods_fails_closed(self):
+        with patch.dict(os.environ, {"MCP_BASE_URL":"https://example.test"}, clear=True):
             with self.assertRaises(ValueError):
                 build_auth()
 
     def test_missing_owner_fails_closed(self):
-        with patch.dict(os.environ, {"MCP_GITHUB_ALLOWED_USER_ID": ""}):
+        with patch.dict(os.environ, {"MCP_BASE_URL":"https://example.test", "GITHUB_CLIENT_ID":"test"}, clear=True):
             with self.assertRaises(ValueError):
-                build_github_auth()
+                build_auth()
 
     def test_provider_and_anonymous_denial(self):
         import asyncio
         from fastmcp import FastMCP
-        env = {"MCP_AUTH_MODE":"github", "GITHUB_CLIENT_ID":"test-client",
+        env = {"GITHUB_CLIENT_ID":"test-client",
                "GITHUB_CLIENT_SECRET":"test-secret", "MCP_GITHUB_ALLOWED_USER_ID":"123",
                "MCP_OAUTH_SIGNING_KEY":"x"*64}
         async def check(provider):
@@ -74,7 +74,7 @@ class GitHubAuthTests(unittest.IsolatedAsyncioTestCase):
                 metadata = await client.get("/.well-known/oauth-authorization-server")
                 self.assertEqual(metadata.status_code, 200)
                 self.assertIn("S256", metadata.json()["code_challenge_methods_supported"])
-        with patch.dict(os.environ, env), tempfile.TemporaryDirectory() as directory:
+        with patch.dict(os.environ, {"MCP_BASE_URL":"https://example.test", **env}, clear=True), tempfile.TemporaryDirectory() as directory:
             provider = build_auth(state_dir=directory, volume_commit=False)
             asyncio.run(check(provider))
 
