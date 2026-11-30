@@ -1,0 +1,28 @@
+{
+  "allowWikiManagement": false,
+  "defaultWiki": "sky-zh",
+  "wikis": {
+    "sky-en": {
+      "sitename": "Sky: Children of the Light Wiki",
+      "server": "https://sky-children-of-the-light.fandom.com",
+      "articlepath": "/wiki",
+      "scriptpath": "",
+      "username": "${FANDOM_BOT_USERNAME}",
+      "password": "${FANDOM_BOT_PASSWORD}",
+      "readOnly": false,
+      "attributeEdits": true,
+      "bot": false
+    },
+    "sky-zh": {
+      "sitename": "Sky光遇Wiki",
+      "server": "https://sky-children-of-the-light.fandom.com",
+      "articlepath": "/zh/wiki",
+      "scriptpath": "/zh",
+      "username": "${FANDOM_BOT_USERNAME}",
+      "password": "${FANDOM_BOT_PASSWORD}",
+      "readOnly": false,
+      "attributeEdits": true,
+      "bot": false
+    }
+  }
+}
