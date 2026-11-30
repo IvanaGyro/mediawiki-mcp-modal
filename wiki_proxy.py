@@ -26,16 +26,16 @@ def build_auth(*, state_dir=None, volume_commit=True):
     from oauth_support import base_url
     from github_auth import GitHubLogin
     from passphrase_oauth import UnifiedOAuthProvider
-    github_keys = ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "MCP_GITHUB_ALLOWED_USER_ID", "MCP_OAUTH_SIGNING_KEY")
+    github_keys = ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "MCP_GITHUB_ALLOWED_USER_ID")
     values = [os.environ.get(k, "").strip() for k in github_keys]
     github = None
     if any(values):
         missing = [k for k, v in zip(github_keys, values) if not v]
         if missing:
             raise ValueError("Incomplete GitHub OAuth settings: " + ", ".join(missing))
-        github = GitHubLogin(*values[:3], base_url=base_url())
+        github = GitHubLogin(*values, base_url=base_url())
     passphrase = os.environ.get("MCP_AUTH_PASSPHRASE") or None
-    return UnifiedOAuthProvider(passphrase, github=github, signing_key=values[3] or None,
+    return UnifiedOAuthProvider(passphrase, github=github, signing_key=os.environ.get("MCP_OAUTH_SIGNING_KEY") or None,
         state_file=Path(state_dir) / "state.enc" if state_dir else None,
         volume_commit=volume_commit)
 

@@ -23,6 +23,8 @@ import time
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastmcp.server.auth.cimd import CIMDClientManager
 from fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider
 from mcp.server.auth.provider import (
@@ -92,7 +94,7 @@ class UnifiedOAuthProvider(InMemoryOAuthProvider):
             raise ValueError("MCP_AUTH_PASSPHRASE needs at least 32 characters")
         if github is None and passphrase is None:
             raise ValueError("At least one authentication method must be configured")
-        if github is not None and (not signing_key or len(signing_key) < 32):
+        if signing_key is not None and len(signing_key) < 32:
             raise ValueError("MCP_OAUTH_SIGNING_KEY needs at least 32 characters")
         super().__init__(
             base_url=base_url,
@@ -109,14 +111,44 @@ class UnifiedOAuthProvider(InMemoryOAuthProvider):
         self._passphrase_digest = hashlib.sha256(passphrase.encode()).digest() if passphrase is not None else None
         self.github = github
         self._github_sessions: dict[str, dict] = {}
-        # Retain the old passphrase-only encryption key for migration.
-        material = ("mediawiki-selfhosted-oauth-state-v1:" + passphrase) if github is None else (
-            "mediawiki-unified-oauth-v1:" + base_url + ":" + github.verifier.allowed_id + ":" + signing_key
-            + ":" + (hashlib.sha256(passphrase.encode()).hexdigest() if passphrase is not None else "no-passphrase")
-        )
-        self._fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(material.encode()).digest()))
-        if github is not None and state_file is None:
-            state_file = STATE_FILE.with_name("unified-" + hashlib.sha256(material.encode()).hexdigest()[:24] + ".enc")
+        # Preserve existing state formats when an explicit GitHub key or the
+        # legacy passphrase-only configuration is used.
+        legacy_passphrase = github is None and signing_key is None
+        if legacy_passphrase:
+            material = ("mediawiki-selfhosted-oauth-state-v1:" + passphrase).encode()
+            raw_key = hashlib.sha256(material).digest()
+            fingerprint = raw_key.hex()
+        elif github is not None and signing_key is not None:
+            material = (
+                "mediawiki-unified-oauth-v1:" + base_url + ":" + github.verifier.allowed_id + ":" + signing_key
+                + ":" + (hashlib.sha256(passphrase.encode()).hexdigest() if passphrase is not None else "no-passphrase")
+            ).encode()
+            raw_key = hashlib.sha256(material).digest()
+            fingerprint = raw_key.hex()
+        else:
+            # Domain-separated HKDF, with unambiguous input framing. Without
+            # an independent key, use the configured high-entropy credentials.
+            # Explicit keys in passphrase-only mode do not depend on GitHub.
+            secret_inputs = (
+                [signing_key] if signing_key is not None
+                else [github.client_secret, passphrase]
+            )
+            context = json.dumps({
+                "origin": base_url.rstrip("/"),
+                "github_client_id": github.client_id if github else None,
+                "github_owner_id": github.verifier.allowed_id if github else None,
+                "passphrase_enabled": passphrase is not None,
+                "passphrase_fingerprint": hashlib.sha256(passphrase.encode()).hexdigest() if passphrase else None,
+            }, sort_keys=True, separators=(",", ":")).encode()
+            raw_key = HKDF(
+                algorithm=hashes.SHA256(), length=32,
+                salt=b"mediawiki-mcp-oauth-state-hkdf-v2",
+                info=b"fernet-encryption:" + context,
+            ).derive(json.dumps(secret_inputs, separators=(",", ":")).encode())
+            fingerprint = hashlib.sha256(b"state-file:" + raw_key).hexdigest()
+        self._fernet = Fernet(base64.urlsafe_b64encode(raw_key))
+        if not legacy_passphrase and state_file is None:
+            state_file = STATE_FILE.with_name("unified-" + fingerprint[:24] + ".enc")
         self._state_file = state_file or STATE_FILE
         self._volume_commit = volume_commit
         self._redirect_hosts = allowed_redirect_hosts

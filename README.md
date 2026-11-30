@@ -16,7 +16,8 @@ Create a Modal Secret named `mediawiki-mcp-auth` in your workspace:
 Add at least one complete authentication method:
 
 - Passphrase: `MCP_AUTH_PASSPHRASE` (independent random string >=32 characters).
-- GitHub: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_GITHUB_ALLOWED_USER_ID` (one numeric ID, e.g. `gh api user --jq .id`), and `MCP_OAUTH_SIGNING_KEY` (independent random string >=32 characters).
+- GitHub: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_GITHUB_ALLOWED_USER_ID` (one numeric ID, e.g. `gh api user --jq .id`).
+- Optional: `MCP_OAUTH_SIGNING_KEY` (independent random string >=32 characters) overrides automatic OAuth state key derivation. Despite its historical name, it is an encryption key input, not a JWT signing key. If absent, GitHub mode derives an encryption key from the GitHub client secret and, when enabled, the passphrase using HKDF-SHA256; passphrase-only mode preserves its original derivation. Keep those credentials stable across deploys. Removing or rotating an existing explicit key may require reauthorization.
 
 If both are configured, the login screen offers both. Partial GitHub configuration or no authentication method fails closed. Remove the old MCP_AUTH_MODE variable; it is ignored. No raw GitHub token or passphrase is accepted as an MCP bearer.
 

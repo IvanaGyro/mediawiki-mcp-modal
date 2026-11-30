@@ -23,15 +23,48 @@ KEY = "test-key-" + "y"*48
 class UnifiedTests(unittest.IsolatedAsyncioTestCase):
     def test_config_combinations(self):
         gh = {"GITHUB_CLIENT_ID":"client", "GITHUB_CLIENT_SECRET":"secret",
-              "MCP_GITHUB_ALLOWED_USER_ID":"123", "MCP_OAUTH_SIGNING_KEY":KEY}
+              "MCP_GITHUB_ALLOWED_USER_ID":"123"}
         for env, expected in [
             ({"MCP_AUTH_PASSPHRASE":PASSWORD}, (True,False)),
             (gh, (False,True)),
+            ({**gh,"MCP_OAUTH_SIGNING_KEY":KEY}, (False,True)),
+            ({"MCP_AUTH_PASSPHRASE":PASSWORD,"MCP_OAUTH_SIGNING_KEY":KEY}, (True,False)),
             ({**gh,"MCP_AUTH_PASSPHRASE":PASSWORD}, (True,True)),
         ]:
             with patch.dict(os.environ, {"MCP_BASE_URL":BASE, **env}, clear=True), tempfile.TemporaryDirectory() as d:
                 provider = build_auth(state_dir=d, volume_commit=False)
                 self.assertEqual((provider._passphrase_digest is not None, provider.github is not None), expected)
+
+    async def test_key_derivation_and_legacy_compatibility(self):
+        from cryptography.fernet import Fernet, InvalidToken
+        import json
+        github = GitHubLogin("client","secret","123",base_url=BASE)
+        for password in (None, PASSWORD):
+            with self.subTest(password_enabled=password is not None), tempfile.TemporaryDirectory() as d:
+                path = Path(d)/"state.enc"
+                first = UnifiedOAuthProvider(password,base_url=BASE,github=github,state_file=path,volume_commit=False)
+                first._github_sessions["example"] = {"credential":"test-token","expires_at":9999999999}
+                await first._persist()
+                second = UnifiedOAuthProvider(password,base_url=BASE,github=github,state_file=path,volume_commit=False)
+                self.assertEqual(second._github_sessions,first._github_sessions)
+                self.assertNotIn(b"test-token",path.read_bytes())
+                changed = GitHubLogin("client","changed-secret","123",base_url=BASE)
+                with self.assertRaises(RuntimeError):
+                    UnifiedOAuthProvider(password,base_url=BASE,github=changed,state_file=path,volume_commit=False)
+        # Previously configured explicit keys retain their original encryption.
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"state.enc"
+            old_material = "mediawiki-unified-oauth-v1:" + BASE + ":123:" + KEY + ":no-passphrase"
+            old_cipher = Fernet(base64.urlsafe_b64encode(hashlib.sha256(old_material.encode()).digest()))
+            path.write_bytes(old_cipher.encrypt(json.dumps({"schema":1}).encode()))
+            UnifiedOAuthProvider(None,base_url=BASE,github=github,signing_key=KEY,state_file=path,volume_commit=False)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"state.enc"
+            legacy = Fernet(base64.urlsafe_b64encode(hashlib.sha256(("mediawiki-selfhosted-oauth-state-v1:"+PASSWORD).encode()).digest()))
+            path.write_bytes(legacy.encrypt(json.dumps({"schema":1}).encode()))
+            UnifiedOAuthProvider(PASSWORD,base_url=BASE,state_file=path,volume_commit=False)
+        with self.assertRaises(ValueError):
+            UnifiedOAuthProvider(None,base_url=BASE,github=github,signing_key="short",volume_commit=False)
 
     async def test_both_methods_and_github_revocation(self):
         github_users = {"owner-token":123,"other-token":456}
@@ -55,7 +88,7 @@ class UnifiedTests(unittest.IsolatedAsyncioTestCase):
             github = GitHubLogin("client","secret","123",base_url=BASE,http_client=upstream)
             with tempfile.TemporaryDirectory() as d:
                 path = Path(d)/"state.enc"
-                provider = UnifiedOAuthProvider(PASSWORD,base_url=BASE,github=github,signing_key=KEY,
+                provider = UnifiedOAuthProvider(PASSWORD,base_url=BASE,github=github,
                                                 state_file=path,volume_commit=False)
                 mcp = FastMCP("test",auth=provider)
                 @mcp.custom_route("/consent",methods=["GET","POST"])
@@ -135,7 +168,7 @@ class UnifiedTests(unittest.IsolatedAsyncioTestCase):
                     approved = await client.post("/consent",data={**form,"decision":"approve","passphrase":PASSWORD})
                     pass_tokens = await issue(approved,verifier)
                     self.assertEqual((await provider.verify_token(pass_tokens["access_token"])).subject,"mediawiki-owner")
-                    restored = UnifiedOAuthProvider(PASSWORD,base_url=BASE,github=github,signing_key=KEY,
+                    restored = UnifiedOAuthProvider(PASSWORD,base_url=BASE,github=github,
                                                      state_file=path,volume_commit=False)
                     self.assertIsNotNone(await restored.verify_token(github_tokens["access_token"]))
                     self.assertIsNotNone(await restored.verify_token(pass_tokens["access_token"]))
