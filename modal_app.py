@@ -53,8 +53,10 @@ def preflight():
         asyncio.run(run())
     print("PASS: OAuth, anonymous denial, upstream discovery and both Wiki identities")
 
-@app.function(image=modal.Image.debian_slim(python_version="3.12"),
+@app.function(image=modal.Image.debian_slim(python_version="3.12")
+              .env({"UPSTREAM_DIGEST": digest, "DEPLOY_REVISION": revision})
+              .add_local_python_source("oauth_support"),
               cpu=0.125, memory=128, timeout=30, region="us-east")
 def release_info():
     # Called only via authenticated Modal SDK; not a public web endpoint.
-    return {"upstream_digest": digest, "revision": revision}
+    return {"upstream_digest": os.environ["UPSTREAM_DIGEST"], "revision": os.environ["DEPLOY_REVISION"]}
