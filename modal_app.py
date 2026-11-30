@@ -14,7 +14,7 @@ digest = os.environ.get("UPSTREAM_DIGEST", "")
 revision = os.environ.get("DEPLOY_REVISION", "")
 if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
     raise ValueError("Run scripts/prepare-upstream.sh and export UPSTREAM_DIGEST first")
-if not (ROOT / "upstream" / "package-lock.json").is_file():
+if modal.is_local() and not (ROOT / "upstream" / "package-lock.json").is_file():
     raise ValueError("Missing verified upstream artifact; run scripts/prepare-upstream.sh")
 image = (
     modal.Image.from_registry("node:26-bookworm-slim", add_python="3.12")
