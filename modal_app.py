@@ -22,7 +22,7 @@ image = (
     .run_commands("cd /opt/mediawiki && npm ci --omit=dev --ignore-scripts")
     .add_local_file(str(ROOT / "config.json"), "/opt/mediawiki/config.json", copy=True)
     .env({"UPSTREAM_DIGEST": digest, "DEPLOY_REVISION": revision})
-    .add_local_python_source("oauth_support", "passphrase_oauth", "github_auth", "wiki_proxy", "smoke_test")
+    .add_local_python_source("oauth_support", "passphrase_oauth", "github_auth", "wiki_proxy", "smoke_test", "diagnose_wikis")
 )
 runtime_secret = modal.Secret.from_name("mediawiki-mcp-auth", required_keys=[
     "FANDOM_BOT_USERNAME", "FANDOM_BOT_PASSWORD"
@@ -60,3 +60,10 @@ def preflight():
 def release_info():
     # Called only via authenticated Modal SDK; not a public web endpoint.
     return {"upstream_digest": os.environ["UPSTREAM_DIGEST"], "revision": os.environ["DEPLOY_REVISION"]}
+
+@app.function(image=image, secrets=[runtime_secret], cpu=0.5, memory=512,
+              timeout=300, region="us-east")
+def diagnose():
+    import asyncio
+    from diagnose_wikis import run
+    asyncio.run(run())

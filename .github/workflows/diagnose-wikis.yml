@@ -1,0 +1,31 @@
+name: Diagnose Wiki latency
+on:
+  push:
+    branches: [diagnose-wiki-latency]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      DEPLOY_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: sigstore/cosign-installer@v4.1.3
+      - name: Reuse exact deployed signed image
+        run: |
+          set -euo pipefail
+          info=$(python scripts/modal-release.py)
+          digest=$(jq -er .upstream_digest <<< "$info")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          bash scripts/prepare-upstream.sh "$digest"
+          echo "UPSTREAM_DIGEST=$digest" >> "$GITHUB_ENV"
+      - name: Compare English and Chinese read-only calls from Modal
+        run: modal run modal_app.py::diagnose
