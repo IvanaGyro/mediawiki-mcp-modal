@@ -1,27 +1,53 @@
 # MediaWiki MCP on Modal
 
-Private single-owner deployment of [ProfessionalWiki MediaWiki MCP](https://github.com/ProfessionalWiki/MediaWiki-MCP-Server) for English and Chinese Sky Fandom. ChatGPT uses OAuth (CIMD/DCR, PKCE); the backend uses a Fandom Bot Password. No upstream fork and no public backend port.
+Deploy your own private instance of [ProfessionalWiki MediaWiki MCP](https://github.com/ProfessionalWiki/MediaWiki-MCP-Server) for English and Chinese Sky Fandom. ChatGPT connects using OAuth (CIMD/DCR, PKCE). The upstream MCP communicates over private stdio and uses your Fandom Bot Password. No upstream fork, public backend port, or hard-coded GitHub owner.
 
 ## Setup
 
-1. Create a [Fandom Bot Password](https://sky-children-of-the-light.fandom.com/wiki/Special:BotPasswords). Grant basic rights, edit existing pages and create pages as needed; avoid administrative and high-volume grants.
-2. In the Modal **main** environment create a Secret named `mediawiki-mcp-auth` with:
-   - `FANDOM_BOT_USERNAME`: full username@botname
-   - `FANDOM_BOT_PASSWORD`: generated bot password
-   - `MCP_AUTH_PASSPHRASE`: independent random string of at least 32 characters (e.g. `openssl rand -hex 32`).
-3. In [GitHub Actions secrets](https://github.com/IvanaGyro/mediawiki-mcp-modal/settings/secrets/actions), add `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` for the target workspace. Never put Fandom credentials or the passphrase in GitHub.
-4. Run [Deploy MediaWiki MCP](https://github.com/IvanaGyro/mediawiki-mcp-modal/actions/workflows/deploy.yml) manually after configuring secrets. Default endpoint (verify actual Modal deployment URL):
-   `https://ivanagyro--mediawiki-mcp-modal-mcp-web.us-east.modal.run/mcp`.
-   If the Modal hostname differs, set the repository Actions variable `MCP_BASE_URL` to the actual origin without /mcp and redeploy.
-5. In ChatGPT add a custom MCP server, select OAuth, then enter the passphrase only on the server's HTTPS consent screen. The OAuth provider intentionally accepts ChatGPT callbacks only; Codex OAuth is not configured.
+Fork this repository and enable Actions. Create your own [Fandom Bot Password](https://sky-children-of-the-light.fandom.com/wiki/Special:BotPasswords) with basic rights, edit existing pages and create pages as needed. Avoid administrative and high-volume grants.
+
+Choose your Modal workspace's deployment origin, normally `https://<workspace>--mediawiki-mcp-modal-mcp-web.us-east.modal.run` (verify the actual URL in Modal). Set the repository Actions **variable** `MCP_BASE_URL` to that origin, without /mcp. It is not sensitive. In Actions **secrets**, set `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` for your own workspace.
+
+Create a Modal Secret named `mediawiki-mcp-auth` in your own workspace's main environment:
+
+| Key | Value |
+| --- | --- |
+| FANDOM_BOT_USERNAME | Full Fandom username@botname |
+| FANDOM_BOT_PASSWORD | Generated Fandom bot password |
+| MCP_AUTH_MODE | github (recommended) or passphrase |
+
+### GitHub OAuth mode
+
+1. Create your own [GitHub OAuth App](https://github.com/settings/developers) (not a GitHub App). Set its homepage to your Modal origin and its exact Authorization callback URL to `<MCP_BASE_URL>/auth/callback`. Do not enable wildcard callbacks.
+2. Generate a client secret. Find your numeric GitHub user ID with `gh api user --jq .id` while logged into the intended account, or `https://api.github.com/users/YOUR_LOGIN` and read the id field.
+3. Add these keys to the same Modal Secret:
+
+| Key | Value |
+| --- | --- |
+| GITHUB_CLIENT_ID | OAuth App client ID |
+| GITHUB_CLIENT_SECRET | OAuth App client secret |
+| MCP_GITHUB_ALLOWED_USER_ID | Your positive numeric GitHub user ID (one ID only) |
+| MCP_OAUTH_SIGNING_KEY | Independent random string of at least 32 characters, e.g. openssl rand -hex 32 |
+
+The server uses the authenticated GitHub /user response, checks the numeric ID at token exchange, refresh and every protected MCP request, and rejects missing or mismatched identity. The GitHub login name is never an authorization rule. Only read:user is requested; no repository scope. GitHub tokens themselves are not accepted at /mcp. The OAuth state is encrypted and isolated from other owners and passphrase mode. Changing the owner ID or signing key requires a new login.
+
+### Passphrase mode (optional)
+
+Set MCP_AUTH_MODE=passphrase and MCP_AUTH_PASSPHRASE to an independent random string of at least 32 characters. This remains the default when MCP_AUTH_MODE is absent for backward compatibility. GitHub-specific credentials are not required in this mode.
+
+### Deploy and connect
+
+Run the repository's Deploy MediaWiki MCP workflow manually after configuring your secrets. Connect ChatGPT to `<MCP_BASE_URL>/mcp`, choose OAuth, and follow the authorization screens. In GitHub mode, use your allowlisted GitHub account; in passphrase mode enter the private passphrase only on the HTTPS consent screen. Both modes are intended for ChatGPT, not arbitrary OAuth client redirects.
+
+Never share your Fandom credentials or OAuth signing key, and never put them in GitHub repository files or Actions logs. Only Modal deployment tokens belong in GitHub Actions Secrets.
 
 ## Update and rollback
 
 GitHub Actions runs on main pushes, manually, and daily at 19:23 UTC. It compares the upstream stable image digest and repository SHA with the running release's /healthz. Unchanged releases are skipped. It verifies upstream's cosign release signature before extracting the compiled app and npm lockfile from the official image. A Debian Node 26 image rebuilds the locked production dependencies for Modal's Python runtime; no TypeScript build or upstream fork. The backend is stdio, so no HTTP static-credential fallback is necessary.
 
-Before production deployment, an isolated Modal function runs a real OAuth flow and reads both wikis using the authenticated upstream tools. It checks the Bot Password identity and edit right without writing any page. After deployment it checks the live digest, OAuth discovery and anonymous denial; failure rolls back to the previous deployment (or stops a failed first deployment). To redeploy a known signed release, use workflow_dispatch with its sha256 digest. The next daily run tracks latest again. To hold a rollback indefinitely, disable the scheduled workflow or change its release selection.
+Before production deployment, CI tests the GitHub identity allowlist with simulated GitHub API responses and checks anonymous denial. An isolated Modal function validates the configured authentication mode and exercises the passphrase OAuth protocol and both wikis with real upstream tools. Live interactive GitHub OAuth requires an actual owner sign-in. It checks the Bot Password identity and edit right without writing any page. After deployment it checks the live digest, OAuth discovery and anonymous denial; failure rolls back to the previous deployment (or stops a failed first deployment). To redeploy a known signed release, use workflow_dispatch with its sha256 digest. The next daily run tracks latest again. To hold a rollback indefinitely, disable the scheduled workflow or change its release selection.
 
-The production function uses one autoscaling container (0 minimum), 0.5 CPU, 512 MiB and a 60-second scaledown window. OAuth state is encrypted in a dedicated Modal Volume; deploys use recreate to avoid overlapping state writers. Keep the passphrase stable across deployments. Rotating it requires deliberately clearing/replacing the OAuth state volume and reconnecting ChatGPT.
+The production function uses one autoscaling container (0 minimum), 0.5 CPU, 512 MiB and a 60-second scaledown window. OAuth state is encrypted in a dedicated Modal Volume; deploys use recreate to avoid overlapping state writers. Keep the passphrase or GitHub signing key stable across deployments. GitHub mode uses a separate encrypted state directory; switching mode requires reconnecting ChatGPT. Passphrase rotation requires deliberately resetting its old encrypted state.
 
 ## Wiki settings and security
 
@@ -35,6 +61,7 @@ Requires Docker, cosign, Python 3.12 and Modal credentials.
 ```sh
 python -m pip install -r requirements.txt
 bash scripts/prepare-upstream.sh
+export MCP_BASE_URL="https://YOUR-MODAL-ORIGIN"
 export UPSTREAM_DIGEST="$(cat upstream/digest)"
 export DEPLOY_REVISION="$(git rev-parse HEAD)"
 modal run modal_app.py::preflight

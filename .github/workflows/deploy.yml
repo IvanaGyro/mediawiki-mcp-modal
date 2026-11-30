@@ -15,13 +15,25 @@ concurrency:
   group: mediawiki-mcp-modal-deploy
   cancel-in-progress: false
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      MCP_BASE_URL: https://example.test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-      MCP_BASE_URL: ${{ vars.MCP_BASE_URL || 'https://ivanagyro--mediawiki-mcp-modal-mcp-web.us-east.modal.run' }}
+      MCP_BASE_URL: ${{ vars.MCP_BASE_URL }}
       DEPLOY_REVISION: ${{ github.sha }}
       REQUESTED_DIGEST: ${{ inputs.digest }}
     steps:
@@ -34,6 +46,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -z "$MCP_BASE_URL" ]]; then
+            echo "::error::Set repository Actions variable MCP_BASE_URL to your Modal HTTPS origin (without /mcp)"
+            exit 1
+          fi
           digest="${REQUESTED_DIGEST:-$(docker buildx imagetools inspect ghcr.io/professionalwiki/mediawiki-mcp-server:latest | awk '/^Digest:/ {print $2; exit}')}"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "UPSTREAM_DIGEST=$digest" >> "$GITHUB_ENV"
