@@ -1,0 +1,46 @@
+name: Diagnose ChatGPT CIMD
+on:
+  push:
+    branches: [diagnose-chatgpt-cimd]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install modal==1.6.4
+      - name: Read only redacted CIMD failure categories
+        run: |
+          modal app logs mediawiki-mcp-modal --tail 1000 > /tmp/modal-logs.txt
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          from collections import Counter
+          data=Path('/tmp/modal-logs.txt').read_text()
+          data=re.sub(r'\x1b\[[0-9;]*m','',data)
+          categories=Counter()
+          for line in data.splitlines():
+              if 'CIMD' not in line and 'client metadata' not in line.lower():
+                  continue
+              text=line.lower()
+              if 'fetch failed' in text or 'invalid' in text or 'failed' in text:
+                  status=re.search(r'(?:http|status(?: code)?[:=]?)\s*(\d{3})',text)
+                  if status: categories['HTTP '+status.group(1)]+=1
+                  elif 'timeout' in text or 'timed out' in text: categories['timeout']+=1
+                  elif 'ssrf' in text or 'private' in text or 'non-public' in text: categories['SSRF validation']+=1
+                  elif 'ssl' in text or 'certificate' in text or 'tls' in text: categories['TLS']+=1
+                  elif 'json' in text: categories['JSON or metadata validation']+=1
+                  elif 'dns' in text or 'resolve' in text: categories['DNS']+=1
+                  else: categories['other CIMD failure']+=1
+              elif 'fetched and validated' in text:
+                  categories['metadata validated']+=1
+          print('Redacted CIMD log categories:',dict(categories))
+          PY
+          rm -f /tmp/modal-logs.txt
