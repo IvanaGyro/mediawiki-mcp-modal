@@ -63,16 +63,25 @@ def _safe_chatgpt_cimd(client_id: str) -> bool:
     )
 
 
-def _chatgpt_callback(uri: str) -> bool:
-    parsed = urlsplit(uri)
-    return (
-        parsed.scheme == "https"
-        and parsed.hostname == "chatgpt.com"
-        and parsed.port is None
-        and parsed.username is None
-        and parsed.password is None
-        and not parsed.fragment
-    )
+GOOGLE_REDIRECT_HOSTS = frozenset({
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+})
+ALLOWED_REDIRECT_HOSTS = GOOGLE_REDIRECT_HOSTS | {"chatgpt.com"}
+
+def _supported_callback(uri: str) -> bool:
+    try:
+        parsed = urlsplit(uri)
+        if (parsed.scheme != "https" or parsed.port is not None
+            or parsed.username is not None or parsed.password is not None
+            or parsed.fragment):
+            return False
+        if parsed.hostname == "chatgpt.com":
+            return True
+        return parsed.hostname in GOOGLE_REDIRECT_HOSTS and parsed.path.startswith(("/r/", "/a/"))
+    except ValueError:
+        return False
 
 
 class UnifiedOAuthProvider(InMemoryOAuthProvider):
@@ -87,7 +96,7 @@ class UnifiedOAuthProvider(InMemoryOAuthProvider):
         signing_key: str | None = None,
         state_file: Path | None = None,
         volume_commit: bool = True,
-        allowed_redirect_hosts: frozenset[str] = frozenset({"chatgpt.com"}),
+        allowed_redirect_hosts: frozenset[str] = ALLOWED_REDIRECT_HOSTS,
     ) -> None:
         base_url = base_url or get_base_url()
         if passphrase is not None and len(passphrase) < 32:
@@ -257,10 +266,10 @@ class UnifiedOAuthProvider(InMemoryOAuthProvider):
         # Do not offer password-entry consent to arbitrary DCR redirects.
         if not client_info.redirect_uris or not all(
             urlsplit(str(uri)).hostname in self._redirect_hosts
-            and _chatgpt_callback(str(uri))
+            and _supported_callback(str(uri))
             for uri in client_info.redirect_uris
         ):
-            raise ValueError("Only HTTPS chatgpt.com redirect URIs are accepted")
+            raise ValueError("Only approved ChatGPT and Gemini HTTPS redirect URIs are accepted")
         async with self._lock:
             await super().register_client(client_info)
             await self._persist()
@@ -270,8 +279,9 @@ class UnifiedOAuthProvider(InMemoryOAuthProvider):
     ) -> str:
         if client.client_id is None:
             raise AuthorizeError("unauthorized_client", "Client identity required")
-        if not _chatgpt_callback(str(params.redirect_uri)):
-            raise AuthorizeError("invalid_request", "Only ChatGPT redirect URIs are allowed")
+        if (urlsplit(str(params.redirect_uri)).hostname not in self._redirect_hosts
+            or not _supported_callback(str(params.redirect_uri))):
+            raise AuthorizeError("invalid_request", "Only approved ChatGPT and Gemini redirect URIs are allowed")
         if params.resource is not None and params.resource.rstrip("/") != self.resource:
             raise AuthorizeError("invalid_target", "Unexpected MCP resource")
         if SCOPE not in (params.scopes or []):
@@ -317,7 +327,7 @@ class UnifiedOAuthProvider(InMemoryOAuthProvider):
                 'padding:1rem;line-height:1.5}input{padding:.7rem;width:100%;'
                 'box-sizing:border-box}button{padding:.7rem;margin:.8rem .5rem 0 0}</style>'
                 '<h1>Authorize MediaWiki MCP</h1>'
-                '<p>This grants the requesting ChatGPT client access to your configured Fandom account, '
+                '<p>This grants the requesting MCP client access to your configured Fandom account, '
                 'including publishing Wiki edits. Only authorize if you initiated the connection.</p>'
                 '<p>Client ID: <code>' + client_id + '</code></p>'
                 '<form method="post" action="/consent">'

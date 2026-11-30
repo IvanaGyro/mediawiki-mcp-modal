@@ -47,10 +47,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          digest="${REQUESTED_DIGEST:-$(docker buildx imagetools inspect ghcr.io/professionalwiki/mediawiki-mcp-server:latest | awk '/^Digest:/ {print $2; exit}')}"
+          digest="$REQUESTED_DIGEST"
+          if [[ -z "$digest" ]]; then
+            for attempt in 1 2 3; do
+              if manifest=$(docker buildx imagetools inspect ghcr.io/professionalwiki/mediawiki-mcp-server:latest); then
+                digest=$(awk '/^Digest:/ && !seen++ {print $2}' <<< "$manifest")
+                [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] && break
+              fi
+              echo "::warning::Upstream manifest lookup failed (attempt $attempt)"
+              sleep 3
+            done
+          fi
+          echo "Checking release digest: $digest"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "UPSTREAM_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "Checking Modal deployment metadata"
           previous=$(python scripts/modal-release.py)
+          echo "Modal metadata lookup completed"
           if jq -e '.exists == true' <<< "$previous" >/dev/null 2>&1; then
             echo "previous=true" >> "$GITHUB_OUTPUT"
           fi

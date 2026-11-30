@@ -23,7 +23,11 @@ If both are configured, the login screen offers both. Partial GitHub configurati
 
 For GitHub, create a [GitHub OAuth App](https://github.com/settings/applications/new), not a GitHub App. Its homepage is your Modal web origin and its exact callback is `<origin>/auth/callback`. On a first deployment, the usual origin is `https://<workspace>--mediawiki-mcp-modal-mcp-web.us-east.modal.run`; verify it in the Modal dashboard after deployment and correct the GitHub app callback if necessary. No URL needs to be saved in GitHub Actions or Modal Secrets. The GitHub OAuth App requests only read:user. Each GitHub login and each subsequent GitHub-authenticated MCP request checks the immutable numeric user ID via GitHub /user.
 
-Run the Deploy MediaWiki MCP workflow, then connect ChatGPT to the Modal web URL plus /mcp, select OAuth, and choose an enabled sign-in method. GitHub uses your own allowlisted account; passphrase is an alternate full-access authentication method. Keep both credentials private. Existing GitHub-mode sessions from the former separate OAuth proxy require reauthorization; passphrase-only state is retained when its key is unchanged. Adding/removing GitHub or rotating keys can require reconnecting.
+Run the Deploy MediaWiki MCP workflow, then connect ChatGPT or Gemini (where custom apps are available) to the Modal web URL plus /mcp, select OAuth, and choose an enabled sign-in method. GitHub uses your own allowlisted account; passphrase is an alternate full-access authentication method. Keep both credentials private. Existing GitHub-mode sessions from the former separate OAuth proxy require reauthorization; passphrase-only state is retained when its key is unchanged. Adding/removing GitHub or rotating keys can require reconnecting.
+
+## Connecting clients
+
+Use the deployed Modal web URL plus /mcp in ChatGPT Plugins > Add custom MCP server (OAuth) or Gemini web > Settings > Connected Apps > Custom apps. Both use DCR and the same login choices. Gemini's official HTTPS redirect hosts and /r/ and /a/ paths are allowed; arbitrary callback hosts are not. Google currently limits personal custom apps by region and account eligibility. See [Gemini help](https://support.google.com/gemini/answer/17209137) and [ChatGPT help](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
 
 ## Update and rollback
 

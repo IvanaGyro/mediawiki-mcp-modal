@@ -12,7 +12,7 @@ from unittest.mock import patch
 import httpx
 from fastmcp import FastMCP
 from github_auth import GitHubLogin
-from passphrase_oauth import UnifiedOAuthProvider, SCOPE
+from passphrase_oauth import UnifiedOAuthProvider, SCOPE, _supported_callback
 from wiki_proxy import build_auth
 
 BASE = "https://example.test"
@@ -21,6 +21,53 @@ PASSWORD = "test-password-" + "x"*48
 KEY = "test-key-" + "y"*48
 
 class UnifiedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gemini_registration_and_authorization(self):
+        callbacks = [f"https://{host}/{prefix}/test"
+            for host in ("oauth-redirect.googleusercontent.com",
+                         "oauth-redirect-test.googleusercontent.com",
+                         "oauth-redirect-sandbox.googleusercontent.com")
+            for prefix in ("r", "a")]
+        for uri in callbacks:
+            self.assertTrue(_supported_callback(uri))
+        for uri in ("https://oauth-redirect.googleusercontent.com.evil.test/r/x",
+                    "https://oauth-redirect.googleusercontent.com/other/x",
+                    "http://oauth-redirect.googleusercontent.com/r/x",
+                    "https://evil.test/r/x"):
+            self.assertFalse(_supported_callback(uri))
+        with tempfile.TemporaryDirectory() as d:
+            provider = UnifiedOAuthProvider(PASSWORD,base_url=BASE,state_file=Path(d)/"s.enc",volume_commit=False)
+            mcp = FastMCP("test",auth=provider)
+            @mcp.custom_route("/consent",methods=["GET","POST"])
+            async def consent(request):
+                return await provider.consent(request)
+            app = mcp.http_app(stateless_http=True,json_response=True)
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),base_url=BASE
+            ) as c:
+                reg = await c.post("/register",json={"client_name":"Gemini","redirect_uris":callbacks,
+                    "grant_types":["authorization_code","refresh_token"],"response_types":["code"],
+                    "token_endpoint_auth_method":"client_secret_post","scope":SCOPE})
+                self.assertIn(reg.status_code,(200,201),reg.text)
+                cid,secret = reg.json()["client_id"],reg.json()["client_secret"]
+                verifier = secrets.token_urlsafe(48)
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+                auth = await c.get("/authorize",params={"response_type":"code","client_id":cid,
+                    "redirect_uri":callbacks[0],"code_challenge":challenge,"code_challenge_method":"S256",
+                    "state":"gemini","scope":SCOPE})
+                self.assertEqual(auth.status_code,302,auth.text)
+                q = parse_qs(urlsplit(auth.headers["location"]).query)
+                self.assertEqual((await c.get(auth.headers["location"])).status_code,200)
+                consent_response = await c.post("/consent",data={"handle":q["handle"][0],"csrf":q["csrf"][0],
+                    "decision":"approve","passphrase":PASSWORD})
+                self.assertEqual(consent_response.status_code,303,consent_response.text)
+                redirect = urlsplit(consent_response.headers["location"])
+                self.assertEqual(redirect.hostname,"oauth-redirect.googleusercontent.com")
+                code = parse_qs(redirect.query)["code"][0]
+                token = await c.post("/token",data={"grant_type":"authorization_code","client_id":cid,
+                    "client_secret":secret,"code":code,"redirect_uri":callbacks[0],"code_verifier":verifier})
+                self.assertEqual(token.status_code,200,token.text)
+                self.assertIsNotNone(await provider.verify_token(token.json()["access_token"]))
+
     def test_config_combinations(self):
         gh = {"GITHUB_CLIENT_ID":"client", "GITHUB_CLIENT_SECRET":"secret",
               "MCP_GITHUB_ALLOWED_USER_ID":"123"}
