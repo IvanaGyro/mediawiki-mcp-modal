@@ -1,0 +1,94 @@
+name: Propose a MediaWiki MCP upgrade
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.upstream.outputs.tag }}
+      branch: ${{ steps.upstream.outputs.branch }}
+      source: ${{ steps.upstream.outputs.source }}
+      checks: ${{ steps.checks.outcome }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          submodules: recursive
+          persist-credentials: false
+      - id: upstream
+        shell: bash
+        run: |
+          path=vendor/mediawiki-mcp-server
+          git -C "$path" fetch --tags origin
+          tag="$(git -C "$path" tag --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++ { print }')"
+          test -n "$tag"
+          source="$(git -C "$path" rev-parse "$tag^{commit}")"
+          current="$(git -C "$path" rev-parse HEAD)"
+          if [[ "$source" = "$current" ]]; then
+            exit 0
+          fi
+          if ! git -C "$path" merge-base --is-ancestor "$current" "$source"; then
+            echo "Latest release is not a fast-forward from the pinned upstream; inspect manually."
+            exit 1
+          fi
+          branch="automation/upstream-$tag"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            exit 0
+          fi
+          git -C "$path" checkout --detach "$source"
+          {
+            echo "tag=$tag"
+            echo "branch=$branch"
+            echo "source=$source"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v6
+        if: steps.upstream.outputs.tag != ''
+        with:
+          node-version: 24
+          cache: npm
+      - id: checks
+        if: steps.upstream.outputs.tag != ''
+        continue-on-error: true
+        run: npm ci && npm run check && npm test && npm run test:worker
+        env:
+          WRANGLER_SEND_METRICS: "false"
+  propose:
+    needs: verify
+    if: needs.verify.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          BRANCH: ${{ needs.verify.outputs.branch }}
+          SOURCE: ${{ needs.verify.outputs.source }}
+          CHECKS: ${{ needs.verify.outputs.checks }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          git switch -c "$BRANCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git update-index --cacheinfo 160000,"$SOURCE",vendor/mediawiki-mcp-server
+          git commit -m "Update ProfessionalWiki MediaWiki MCP to $TAG"
+          git push origin "$BRANCH"
+          args=()
+          if [[ "$CHECKS" != "success" ]]; then
+            args+=(--draft)
+          fi
+          printf 'Pins the upstream submodule to %s.\n\nPre-PR Worker checks: %s.\n\nRun: %s/%s/actions/runs/%s\n' \
+            "$TAG" "$CHECKS" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/upstream-pr.md"
+          gh pr create --base main --head "$BRANCH" --title "Update ProfessionalWiki to $TAG" \
+            --body-file "$RUNNER_TEMP/upstream-pr.md" "${args[@]}"

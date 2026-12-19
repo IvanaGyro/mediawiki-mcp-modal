@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mediawiki-mcp",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-19",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "keep_vars": true,
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "durable_objects": {
+    "bindings": [{ "name": "LOGIN_STATE", "class_name": "LoginState" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LoginState"] }],
+  "rules": [{ "type": "Data", "globs": ["**/*.png"], "fallthrough": true }],
+  "build": { "command": "node scripts/prepare-upstream.mjs" }
+}

@@ -1,53 +1,65 @@
-# MediaWiki MCP on Modal
+# MediaWiki MCP on Cloudflare Workers
 
-Deploy your own private ProfessionalWiki MediaWiki MCP for English and Chinese Sky Fandom. The upstream MCP runs via private stdio using your Fandom Bot Password. One MCP OAuth issuer offers GitHub and/or passphrase login according to your configured secrets.
+A private Streamable HTTP MCP endpoint backed by ProfessionalWiki's MediaWiki MCP server. It runs on Workers Free, with Workers KV for OAuth records and a SQLite Durable Object for short-lived browser login attempts. The Worker calls the pinned upstream `createServer()` factory in process. The endpoint uses the configured MediaWiki Bot Password and grants access only to the configured owner.
 
-## Setup
+## Set up the Worker
 
-Fork this repository and enable Actions. Set Actions secrets MODAL_TOKEN_ID and MODAL_TOKEN_SECRET for your own Modal workspace. **No GitHub Actions variable or manually configured base URL is needed.** The authenticated Modal SDK looks up the deployed web URL. Create a [Fandom Bot Password](https://sky-children-of-the-light.fandom.com/wiki/Special:BotPasswords) with basic rights, edit and create pages as needed; avoid administrative or high-volume grants.
+1. Clone the repository with `git clone --recurse-submodules`, or run `git submodule update --init --recursive` in an existing checkout. Use Node.js 24 and run `npm ci`.
+2. Run `npx wrangler login`, then `npx wrangler kv namespace create OAUTH_KV`. Set the returned namespace ID in `CLOUDFLARE_OAUTH_KV_ID` and run `npm run deploy`.
+3. Set the Worker variables and secrets in Cloudflare **Workers & Pages → Settings → Variables and Secrets**. For CLI secret updates, use `wrangler secret put <NAME>` after creating the Worker. Deployments preserve dashboard variables and secrets.
+4. Enable at least one login method below. Connect ChatGPT or Gemini to `<MCP_PUBLIC_ORIGIN>/mcp` using OAuth.
 
-Create a Modal Secret named `mediawiki-mcp-auth` in your workspace:
+| Binding | Value |
+|---|---|
+| `MCP_PUBLIC_ORIGIN` | Exact HTTPS Worker origin, without a trailing slash or `/mcp`. |
+| `WIKI_CONFIG_JSON` | Cloudflare variable or secret containing the wiki entries and default key. |
+| `MCP_ICON_PNG_BASE64` | Optional custom PNG, encoded as raw base64 (up to 5,000 characters). It replaces the default image on the login page and in MCP icon metadata. |
+| `WIKI_CDN_ORIGINS` | Optional JSON array of exact HTTPS origins allowed for public file downloads. CDN calls receive no Wiki credentials. |
+| `FANDOM_BOT_USERNAME` | Secret. Full Bot Password username including `@botname`. |
+| `FANDOM_BOT_PASSWORD` | Secret. Bot Password with only the Wiki rights needed. |
 
-| Key | Value |
-| --- | --- |
-| FANDOM_BOT_USERNAME | Full Fandom username@botname |
-| FANDOM_BOT_PASSWORD | Generated Fandom Bot Password |
+Example value for `WIKI_CONFIG_JSON`. Use your own keys, names, hosts, and language paths. For a Wiki whose API is at `/api.php`, use an empty `scriptpath`. For an API at `/zh/api.php`, use `/zh`. Multiple configured wikis share the Bot Password, so include only sites that should receive those credentials. `readOnly` defaults to false, `attributeEdits` defaults to true, and `bot` defaults to false. Wiki management is disabled.
 
-Add at least one complete authentication method:
-
-- Passphrase: `MCP_AUTH_PASSPHRASE` (independent random string >=32 characters).
-- GitHub: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_GITHUB_ALLOWED_USER_ID` (one numeric ID, e.g. `gh api user --jq .id`).
-- Optional: `MCP_OAUTH_SIGNING_KEY` (independent random string >=32 characters) overrides automatic OAuth state key derivation. Despite its historical name, it is an encryption key input, not a JWT signing key. If absent, GitHub mode derives an encryption key from the GitHub client secret and, when enabled, the passphrase using HKDF-SHA256; passphrase-only mode preserves its original derivation. Keep those credentials stable across deploys. Removing or rotating an existing explicit key may require reauthorization.
-
-If both are configured, the login screen offers both. Partial GitHub configuration or no authentication method fails closed. Remove the old MCP_AUTH_MODE variable; it is ignored. No raw GitHub token or passphrase is accepted as an MCP bearer.
-
-For GitHub, create a [GitHub OAuth App](https://github.com/settings/applications/new), not a GitHub App. Its homepage is your Modal web origin and its exact callback is `<origin>/auth/callback`. On a first deployment, the usual origin is `https://<workspace>--mediawiki-mcp-modal-mcp-web.us-east.modal.run`; verify it in the Modal dashboard after deployment and correct the GitHub app callback if necessary. No URL needs to be saved in GitHub Actions or Modal Secrets. The GitHub OAuth App requests only read:user. Each GitHub login and each subsequent GitHub-authenticated MCP request checks the immutable numeric user ID via GitHub /user.
-
-Run the Deploy MediaWiki MCP workflow, then connect ChatGPT or Gemini (where custom apps are available) to the Modal web URL plus /mcp, select OAuth, and choose an enabled sign-in method. GitHub uses your own allowlisted account; passphrase is an alternate full-access authentication method. Keep both credentials private. Existing GitHub-mode sessions from the former separate OAuth proxy require reauthorization; passphrase-only state is retained when its key is unchanged. Adding/removing GitHub or rotating keys can require reconnecting.
-
-## Connecting clients
-
-Use the deployed Modal web URL plus /mcp in ChatGPT Plugins > Add custom MCP server (OAuth) or Gemini web > Settings > Connected Apps > Custom apps. Both use DCR and the same login choices. Gemini's official HTTPS redirect hosts and /r/ and /a/ paths are allowed; arbitrary callback hosts are not. Google currently limits personal custom apps by region and account eligibility. See [Gemini help](https://support.google.com/gemini/answer/17209137) and [ChatGPT help](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt).
-
-## Update and rollback
-
-GitHub Actions runs on main pushes, manual dispatch and daily 19:23 UTC. It reads release_info through the authenticated Modal SDK and compares upstream image digest and source revision, not public /healthz. Missing app means first deployment; a previous app without release_info is migrated. It verifies the upstream image's Cosign signature, extracts the compiled app and npm lockfile, and rebuilds the locked production dependencies on a Node/Python image. No upstream fork.
-
-CI runs isolated identity and protocol tests. Modal candidate preflight validates the configured methods and runs OAuth plus both Wiki read-only checks without publishing. After deployment, the SDK checks the deployed release and retrieves the web URL; anonymous HTTP denial and OAuth metadata are checked against that URL. Failed live checks roll back or stop a first deployment. Manual dispatch accepts a signed digest to temporarily roll back; the next daily run tracks latest again.
-
-The web function scales to zero with one maximum container, 0.5 CPU, 512 MiB RAM. Encrypted OAuth state is stored in a dedicated Modal Volume. GitHub credentials are encrypted at rest; upstream access is rechecked on every GitHub-authenticated request. GitHub sessions expire after 30 days and require login again. The OAuth implementation is single-owner and experimental, not an audited multi-tenant identity provider.
-
-## Local deployment
-
-Requires Docker, cosign, Python and Modal credentials.
-```sh
-python -m pip install -r requirements.txt
-bash scripts/prepare-upstream.sh
-export UPSTREAM_DIGEST="$(cat upstream/digest)"
-export DEPLOY_REVISION="$(git rev-parse HEAD)"
-modal run modal_app.py::preflight
-modal deploy --strategy recreate modal_app.py
-python scripts/check-live.py
+```json
+{
+  "defaultWiki": "primary",
+  "wikis": {
+    "primary": {
+      "sitename": "Primary Wiki",
+      "server": "https://wiki.example.com",
+      "articlepath": "/wiki",
+      "scriptpath": "",
+      "readOnly": false
+    }
+  }
+}
 ```
 
-The default wiki is sky-zh; select sky-en or sky-zh explicitly when needed. All enabled authentication methods grant access to the same Fandom Bot Password. Review edits, follow local Wiki policy, keep credentials least-privileged. No automatic Wiki edits are performed by CI.
+## Sign-in choices
+
+The consent page shows the methods that are configured. GitHub and Cloudflare Access can be enabled together. Both sign in to the Worker, which then issues its own OAuth token for ChatGPT or Gemini.
+
+**GitHub.** Create a GitHub OAuth App and set its callback to `<MCP_PUBLIC_ORIGIN>/auth/github`. Configure `GITHUB_CLIENT_ID`, secret `GITHUB_CLIENT_SECRET`, and `MCP_GITHUB_ALLOWED_USER_ID` as the owner's numeric GitHub ID. GitHub identity is checked at login and on each authenticated MCP request.
+
+**Cloudflare Access.** Set up a Worker custom domain and create a self-hosted Access application protecting exactly `<worker-host>/auth/cloudflare`. Keep the rest of the hostname available to the Worker, including `/mcp`, `/authorize`, `/token`, and `/.well-known/*`. In Access, allow the owner's email and enable One-Time PIN or an identity provider. Configure `CLOUDFLARE_ACCESS_TEAM_DOMAIN` (for example, `https://team.cloudflareaccess.com`), `CLOUDFLARE_ACCESS_AUD` (the application's audience tag), and `CLOUDFLARE_ACCESS_ALLOWED_EMAIL` (the owner's email). The Worker validates the Access assertion's signature, issuer, audience, expiration, and email. MCP sessions established this way require new sign-in after the Access assertion expires.
+
+**Passphrase.** Optionally set the secret `MCP_AUTH_PASSPHRASE` to an independent random string of at least 32 characters. The browser checks it before authorizing the MCP client. Changing it invalidates existing passphrase access.
+
+A new origin requires a fresh MCP authorization. When testing the remote client for the first time, verify GitHub and Access separately, run `whoami` on each configured Wiki, and use a designated test page if verifying a real edit.
+
+## Compatibility and release checks
+
+- `npm run check` checks TypeScript and validates the upstream adaptation against the pinned checkout.
+- `npm test` checks configuration and request policies.
+- `npm run test:worker` bundles and runs the Worker in workerd against mocked Wiki and identity providers. It exercises discovery, DCR, PKCE, login, token refresh, and Wiki sessions.
+- Upstream upgrades go through a PR. Check out an upstream release in the submodule, include the updated gitlink and any compatibility changes, and rerun the checks before deploying. `scripts/prepare-upstream.mjs` makes a disposable Worker-specific source copy and fails if the expected upstream code changes.
+- Local-path uploads and unconfigured outbound origins are blocked. Worker-side URL uploads are capped at 8 MiB and do not fall back to Wiki-side copy-upload. Core Wiki reads and writes use the upstream tools. Test additional tools against the configured Wiki or CDN before depending on them.
+- Test real client compatibility, cold requests, and CPU usage in Cloudflare before routing regular traffic to the Worker. Workers Free allows 10 ms of CPU per HTTP request.
+
+## Default icon
+
+The sign-in page, MCP server metadata, and tools without upstream icons use the [Wikimedia Community Logo](https://commons.wikimedia.org/wiki/File:Wikimedia_Community_Logo.svg) by WarX, released to the public domain. The image is served as a same-origin PNG. Set `MCP_ICON_PNG_BASE64` to override it with your own PNG (maximum 1,024 × 1,024 pixels). If the binding is empty or its PNG header is invalid, the Worker uses the bundled logo. MCP clients decide how to display the advertised icon and may prefer a client-side customization.
+
+This is an independent connector. The MediaWiki project and Wikimedia Foundation do not sponsor this deployment.
+
+The upstream update workflow checks for stable releases weekly and proposes a PR after running the Worker checks. Failed compatibility checks produce a draft. Enable GitHub Actions to create pull requests in the repository settings to use this workflow. It does not deploy or merge an upgrade.

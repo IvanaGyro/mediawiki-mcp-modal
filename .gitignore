@@ -3,3 +3,8 @@ __pycache__/
 upstream/
 .env
 *.enc
+node_modules/
+.worker-upstream/
+.wrangler/
+.dev.vars*
+wrangler.deploy.json
