@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import OAuthProvider, { AuthorizationError, authorizationErrorRedirect, type AuthRequest, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { identityMethods, publicOrigin, type Bindings } from "./config.ts";
 import { accessIdentity, authorizeIdentity, bytesEqual, credentialVersion, githubCallback, IdentityError, type Identity } from "./identity.ts";
-import { loginPage, responseHeaders } from "./login-page.ts";
+import { continuePage, loginPage, responseHeaders } from "./login-page.ts";
 import { approvedRedirect, approvedClientId } from "./policy.ts";
 import { serveMcp } from "./upstream.ts";
 
@@ -34,11 +34,22 @@ function redirect(location: string, clear = false): Response {
   return new Response(null, { status: 303, headers });
 }
 
+function continueFromForm(location: string, clear = false): Response {
+  const headers = new Headers({ ...responseHeaders(), "Content-Type": "text/html; charset=utf-8" });
+  if (clear) headers.set("Set-Cookie", cookie("", 0));
+  return new Response(continuePage(location), { headers });
+}
+
 function loginState(env: Bindings, state: string) {
   return env.LOGIN_STATE.get(env.LOGIN_STATE.idFromName(state));
 }
 
-async function finishLogin(oauth: OAuthHelpers, request: AuthRequest, identity: Identity) {
+async function finishLogin(
+  oauth: OAuthHelpers,
+  request: AuthRequest,
+  identity: Identity,
+  navigate = redirect,
+) {
   const { redirectTo } = await oauth.completeAuthorization({
     request,
     userId: encodeURIComponent(`${identity.kind}:${identity.id}`),
@@ -46,7 +57,7 @@ async function finishLogin(oauth: OAuthHelpers, request: AuthRequest, identity: 
     scope: [scope],
     props: identity,
   });
-  return redirect(redirectTo, true);
+  return navigate(redirectTo, true);
 }
 
 async function login(request: Request, env: Bindings & { OAUTH_PROVIDER: OAuthHelpers }): Promise<Response> {
@@ -99,11 +110,11 @@ async function login(request: Request, env: Bindings & { OAUTH_PROVIDER: OAuthHe
             code_challenge: createHash("sha256").update(verifier).digest("base64url"),
             code_challenge_method: "S256",
           }).toString();
-          return redirect(destination.href);
+          return continueFromForm(destination.href);
         }
         case "cloudflare":
           if (!methods.cloudflare || !await attempt.select("cloudflare")) return failure(403);
-          return redirect(`${origin}/auth/cloudflare`);
+          return continueFromForm(`${origin}/auth/cloudflare`);
         case "passphrase": {
           if (!methods.passphrase || !await attempt.select("passphrase")) return failure(403);
           const recorded = await attempt.consume("passphrase");
@@ -114,7 +125,7 @@ async function login(request: Request, env: Bindings & { OAUTH_PROVIDER: OAuthHe
               !bytesEqual(submitted, env.MCP_AUTH_PASSPHRASE!)) return failure(403);
           return finishLogin(oauth, recorded.request, {
             kind: "passphrase", id: "owner", credentialVersion: credentialVersion(env.MCP_AUTH_PASSPHRASE!),
-          });
+          }, continueFromForm);
         }
         default:
           return failure(400);

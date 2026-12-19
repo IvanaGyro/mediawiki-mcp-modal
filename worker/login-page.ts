@@ -9,6 +9,18 @@ export function responseHeaders() {
   };
 }
 
+export function continuePage(location: string): string {
+  const target = location.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  // A new document makes the next navigation independent of the login form's CSP.
+  return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="0; url=${target}">
+<title>Continue sign-in · Wiki MCP</title>
+<p><a href="${target}">Continue sign-in</a></p></html>`;
+}
+
 export function loginPage(state: string, methods: ReturnType<typeof identityMethods>): string {
   const choices = [
     methods.cloudflare && '<button name="method" value="cloudflare">Continue with Cloudflare Access</button>',

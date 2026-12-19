@@ -158,9 +158,20 @@ test("workerd verifies identity and serves the upstream MCP", async (t) => {
     method: "POST", headers: { Cookie: cookie, Origin: origin },
     body: new URLSearchParams({ method, state, ...fields }),
   });
+  async function navigationTarget(response) {
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.match(response.headers.get("Content-Security-Policy"), /form-action 'self'/);
+    assert.equal(response.headers.get("Location"), null);
+    const page = await response.text();
+    const target = page.match(/<meta http-equiv="refresh" content="0; url=([^"]+)">/)?.[1];
+    assert(target, page);
+    assert(page.includes(`<a href="${target}">Continue sign-in</a>`));
+    return new URL(target.replaceAll("&amp;", "&"));
+  }
   async function exchange(consent) {
-    assert.equal(consent.status, 303, await consent.clone().text());
-    const returned = new URL(consent.headers.get("Location"));
+    const returned = consent.status === 303
+      ? new URL(consent.headers.get("Location"))
+      : await navigationTarget(consent);
     assert.equal(returned.searchParams.get("state"), "client-state");
     const form = {
       client_id, grant_type: "authorization_code", redirect_uri: callback,
@@ -212,12 +223,12 @@ test("workerd verifies identity and serves the upstream MCP", async (t) => {
 
   const gh = await start();
   const github = await select(gh, "github");
-  assert.equal(new URL(github.headers.get("Location")).hostname, "github.com");
+  assert.equal((await navigationTarget(github)).hostname, "github.com");
   const ghToken = await exchange(await call(`/auth/github?state=${gh.state}&code=mock`, { headers: { Cookie: gh.cookie } }));
   assert.equal((await rpc("tools/list", {}, ghToken.access_token)).status, 200);
 
   const cf = await start();
-  assert.equal((await select(cf, "cloudflare")).headers.get("Location"), `${origin}/auth/cloudflare`);
+  assert.equal((await navigationTarget(await select(cf, "cloudflare"))).href, `${origin}/auth/cloudflare`);
   const signed = await new SignJWT({ email: "owner@example.com" })
     .setProtectedHeader({ alg: "RS256", kid: "test-key" }).setIssuer(issuer)
     .setAudience("access-app").setSubject("access-owner").setExpirationTime("5m").sign(privateKey);
