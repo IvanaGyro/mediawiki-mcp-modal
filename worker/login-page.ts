@@ -41,6 +41,6 @@ export function loginPage(state: string, methods: ReturnType<typeof identityMeth
     button { background: #5169cb; }
   }
 </style>
-<main><img src="/logo.webp" alt="" width="64" height="64"><h1>Sign in to Wiki MCP</h1>
+<main><img src="/logo.png" alt="" width="64" height="64"><h1>Sign in to Wiki MCP</h1>
 ${choices ? form(choices) : ""}${passphrase ? form(passphrase) : ""}</main></html>`;
 }

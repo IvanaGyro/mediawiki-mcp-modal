@@ -11,6 +11,6 @@
     "bindings": [{ "name": "LOGIN_STATE", "class_name": "LoginState" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LoginState"] }],
-  "rules": [{ "type": "Data", "globs": ["**/*.webp"], "fallthrough": true }],
+  "rules": [{ "type": "Data", "globs": ["**/*.png"], "fallthrough": true }],
   "build": { "command": "node scripts/prepare-upstream.mjs" }
 }

@@ -29,6 +29,13 @@ for (const [path, prefix] of [
   await writeFile(filename, source.replace(declaration, ""));
 }
 
+await edit("server.ts", "export interface CreateServerOptions {",
+  "export interface CreateServerOptions {\n\tdefaultIcons?: RegisteredTool['icons'];");
+await edit("server.ts", "\t\t\tdescription: serverInfo.description,",
+  "\t\t\tdescription: serverInfo.description,\n\t\t\ticons: options.defaultIcons,");
+await edit("server.ts", "\tfor (const [name, tool] of registered) {",
+  "\tfor (const [name, tool] of registered) {\n\t\tif (!tool.icons?.length && options.defaultIcons) tool.icons = options.defaultIcons;");
+
 const fetchPath = "outbound/httpFetch.ts";
 await edit(fetchPath, "const DEFAULT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024; // 100 MB",
   "const DEFAULT_UPLOAD_MAX_BYTES = 8 * 1024 * 1024;");

@@ -1,4 +1,4 @@
-declare module "*.webp" {
+declare module "*.png" {
   const bytes: ArrayBuffer;
   export default bytes;
 }

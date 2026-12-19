@@ -1,6 +1,6 @@
 import { publicOrigin, type Bindings } from "./config.ts";
 import { oauthProvider } from "./oauth.ts";
-import logo from "./logo.webp";
+import { logoResponse } from "./logo.ts";
 import { approvedClientId } from "./policy.ts";
 
 export { LoginState } from "./login-state.ts";
@@ -14,8 +14,8 @@ export default {
     try {
       const origin = publicOrigin(env);
       if (url.origin !== origin) return new Response(null, { status: 421 });
-      if (url.pathname === "/logo.webp" && request.method === "GET") {
-        return new Response(logo, { headers: { "Content-Type": "image/webp", "Cache-Control": "public, max-age=3600" } });
+      if (url.pathname === "/logo.png" && (request.method === "GET" || request.method === "HEAD")) {
+        return logoResponse(env.MCP_ICON_PNG_BASE64, request.method === "HEAD");
       }
       if (url.pathname === "/token" && request.method === "POST") {
         const params = new URLSearchParams(await request.clone().text());

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export interface Bindings {
   MCP_PUBLIC_ORIGIN: string;
+  MCP_ICON_PNG_BASE64?: string;
   WIKI_CONFIG_JSON: string;
   WIKI_CDN_ORIGINS?: string;
   FANDOM_BOT_USERNAME: string;

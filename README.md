@@ -13,6 +13,7 @@ A private Streamable HTTP MCP endpoint backed by ProfessionalWiki's MediaWiki MC
 |---|---|
 | `MCP_PUBLIC_ORIGIN` | Exact HTTPS Worker origin, without a trailing slash or `/mcp`. |
 | `WIKI_CONFIG_JSON` | Cloudflare variable or secret containing the wiki entries and default key. |
+| `MCP_ICON_PNG_BASE64` | Optional custom PNG, encoded as raw base64 (up to 5,000 characters). It replaces the default image on the login page and in MCP icon metadata. |
 | `WIKI_CDN_ORIGINS` | Optional JSON array of exact HTTPS origins allowed for public file downloads. CDN calls receive no Wiki credentials. |
 | `FANDOM_BOT_USERNAME` | Secret. Full Bot Password username including `@botname`. |
 | `FANDOM_BOT_PASSWORD` | Secret. Bot Password with only the Wiki rights needed. |
@@ -55,6 +56,10 @@ A new origin requires a fresh MCP authorization. When testing the remote client 
 - Local-path uploads and unconfigured outbound origins are blocked. Worker-side URL uploads are capped at 8 MiB and do not fall back to Wiki-side copy-upload. Core Wiki reads and writes use the upstream tools. Test additional tools against the configured Wiki or CDN before depending on them.
 - Test real client compatibility, cold requests, and CPU usage in Cloudflare before routing regular traffic to the Worker. Workers Free allows 10 ms of CPU per HTTP request.
 
-The sign-in mark is original artwork for this connector. The MediaWiki project and Wikimedia Foundation do not sponsor this deployment.
+## Default icon
+
+The sign-in page, MCP server metadata, and tools without upstream icons use the [Wikimedia Community Logo](https://commons.wikimedia.org/wiki/File:Wikimedia_Community_Logo.svg) by WarX, released to the public domain. The image is served as a same-origin PNG. Set `MCP_ICON_PNG_BASE64` to override it with your own PNG (maximum 1,024 × 1,024 pixels). If the binding is empty or its PNG header is invalid, the Worker uses the bundled logo. MCP clients decide how to display the advertised icon and may prefer a client-side customization.
+
+This is an independent connector. The MediaWiki project and Wikimedia Foundation do not sponsor this deployment.
 
 The upstream update workflow checks for stable releases weekly and proposes a PR after running the Worker checks. Failed compatibility checks produce a draft. Enable GitHub Actions to create pull requests in the repository settings to use this workflow. It does not deploy or merge an upgrade.

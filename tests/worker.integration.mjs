@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -25,12 +25,12 @@ async function rpcPayload(response) {
 }
 
 test("workerd verifies identity and serves the upstream MCP", async (t) => {
-  const logo = (await readdir(bundle)).find((name) => name.endsWith("-logo.webp"));
+  const logo = (await readdir(bundle)).find((name) => name.endsWith("-logo.png"));
   assert(logo);
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = { ...await exportJWK(publicKey), kid: "test-key", alg: "RS256" };
   const wikiCalls = [];
-  const mf = new Miniflare(convertV4MiniflareOptions({
+  const options = {
     modules: [{ type: "ESModule", path: `${bundle}/index.js` }, { type: "Data", path: `${bundle}/${logo}` }],
     compatibilityDate: "2026-12-19",
     compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
@@ -97,13 +97,33 @@ test("workerd verifies identity and serves the upstream MCP", async (t) => {
       ] }];
       return Response.json({ batchcomplete: true, query });
     },
-  }));
+  };
+  const mf = new Miniflare(convertV4MiniflareOptions(options));
   t.after(() => mf.dispose());
   const call = (path, options = {}) => mf.dispatchFetch(origin + path, { ...options, redirect: "manual" });
   const rpc = (method, params, token) => call("/mcp", {
     method: "POST", headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
+  const bundledLogo = await readFile(`${bundle}/${logo}`);
+  const defaultIcon = await call("/logo.png");
+  assert.equal(defaultIcon.status, 200);
+  assert.equal(defaultIcon.headers.get("Content-Type"), "image/png");
+  assert.deepEqual(Buffer.from(await defaultIcon.arrayBuffer()), bundledLogo);
+  const logoHead = await call("/logo.png", { method: "HEAD" });
+  assert.equal(Number(logoHead.headers.get("Content-Length")), bundledLogo.byteLength);
+  assert.equal((await logoHead.arrayBuffer()).byteLength, 0);
+
+  const customPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRscAAAAASUVORK5CYII=";
+  const custom = new Miniflare(convertV4MiniflareOptions({
+    ...options,
+    bindings: { ...options.bindings, MCP_ICON_PNG_BASE64: customPng },
+  }));
+  t.after(() => custom.dispose());
+  const overridden = await custom.dispatchFetch(origin + "/logo.png");
+  assert.equal(overridden.headers.get("Content-Type"), "image/png");
+  assert.deepEqual(Buffer.from(await overridden.arrayBuffer()), Buffer.from(customPng, "base64"));
+
   const anonymous = await rpc("tools/list", {});
   assert.equal(anonymous.status, 401, await anonymous.clone().text());
   assert.match(anonymous.headers.get("WWW-Authenticate"), /resource_metadata/);
@@ -128,6 +148,7 @@ test("workerd verifies identity and serves the upstream MCP", async (t) => {
     })}`);
     assert.equal(result.status, 200, await result.clone().text());
     const markup = await result.text();
+    assert.match(markup, /src="\/logo\.png"/);
     assert.match(markup, /Continue with GitHub/);
     assert.match(markup, /Continue with Cloudflare Access/);
     const state = markup.match(/name="state" value="([^"]+)"/)[1];
@@ -154,9 +175,14 @@ test("workerd verifies identity and serves the upstream MCP", async (t) => {
     protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" },
   }, access_token);
   assert.equal(initialized.status, 200, await initialized.clone().text());
+  const expectedIcons = [{ src: origin + "/logo.png", mimeType: "image/png" }];
+  const initialization = await rpcPayload(initialized);
+  assert.deepEqual(initialization.result.serverInfo.icons, expectedIcons);
   const list = await rpc("tools/list", {}, access_token);
   assert.equal(list.status, 200, await list.clone().text());
-  assert((await rpcPayload(list)).result.tools.some((tool) => tool.name === "whoami"));
+  const tools = (await rpcPayload(list)).result.tools;
+  assert(tools.some((tool) => tool.name === "whoami"));
+  assert(tools.every((tool) => JSON.stringify(tool.icons) === JSON.stringify(expectedIcons)));
   for (const key of ["english", "localized"]) {
     const response = await rpc("tools/call", { name: "whoami", arguments: { wiki: key, includeRights: true } }, access_token);
     const detail = await rpcPayload(response);

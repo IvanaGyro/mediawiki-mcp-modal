@@ -12,7 +12,7 @@ import { UploadDirsImpl } from "../.worker-upstream/src/wikis/uploadDirs.ts";
 import { UserRightsImpl } from "../.worker-upstream/src/wikis/userRights.ts";
 import { WikiProbeImpl } from "../.worker-upstream/src/wikis/wikiProbe.ts";
 import { WikiRegistryImpl } from "../.worker-upstream/src/wikis/wikiRegistry.ts";
-import { cdnOrigins, configuredWikis, type Bindings } from "./config.ts";
+import { cdnOrigins, configuredWikis, publicOrigin, type Bindings } from "./config.ts";
 import { allowedOutbound, withAllowedOrigins } from "./transport.ts";
 import "./multipart.ts";
 
@@ -74,7 +74,9 @@ function createRuntime(env: Bindings) {
   return {
     wiki: new Set(Object.values(config.wikis).map((entry) => entry.server)),
     cdn: cdnOrigins(env),
-    handler: createMcpHandler(() => createServer(shared), {
+    handler: createMcpHandler(() => createServer(shared, {
+      defaultIcons: [{ src: `${publicOrigin(env)}/logo.png`, mimeType: "image/png" }],
+    }), {
       route: "/mcp",
       responseMode: "json",
     }),
