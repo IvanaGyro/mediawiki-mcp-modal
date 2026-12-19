@@ -52,7 +52,7 @@ A new origin requires a fresh MCP authorization. When testing the remote client 
 - `npm test` checks configuration and request policies.
 - `npm run test:worker` bundles and runs the Worker in workerd against mocked Wiki and identity providers. It exercises discovery, DCR, PKCE, login, token refresh, and Wiki sessions.
 - Upstream upgrades go through a PR. Check out an upstream release in the submodule, include the updated gitlink and any compatibility changes, and rerun the checks before deploying. `scripts/prepare-upstream.mjs` makes a disposable Worker-specific source copy and fails if the expected upstream code changes.
-- Local-path uploads and unconfigured outbound origins are blocked. Core Wiki reads and writes use the upstream tools. Test additional tools against the configured Wiki or CDN before depending on them.
+- Local-path uploads and unconfigured outbound origins are blocked. Worker-side URL uploads are capped at 8 MiB and do not fall back to Wiki-side copy-upload. Core Wiki reads and writes use the upstream tools. Test additional tools against the configured Wiki or CDN before depending on them.
 - Test real client compatibility, cold requests, and CPU usage in Cloudflare before routing regular traffic to the Worker. Workers Free allows 10 ms of CPU per HTTP request.
 
 The sign-in mark is original artwork for this connector. The MediaWiki project and Wikimedia Foundation do not sponsor this deployment.

@@ -30,6 +30,8 @@ for (const [path, prefix] of [
 }
 
 const fetchPath = "outbound/httpFetch.ts";
+await edit(fetchPath, "const DEFAULT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024; // 100 MB",
+  "const DEFAULT_UPLOAD_MAX_BYTES = 8 * 1024 * 1024;");
 await edit(fetchPath, "import { fetch, type Response } from 'undici';",
   "import { wikiFetch } from '../../../worker/transport.ts';");
 await edit(fetchPath, "import { assertPublicDestination, buildPinnedAgent, SsrfValidationError } from './ssrfGuard.ts';",
@@ -38,7 +40,9 @@ const filename = `${build}/src/${fetchPath}`;
 const fetchSource = await readFile(filename, "utf8");
 const hop = /async function sendHop\(request: HopRequest, signal\?: AbortSignal\): Promise<Response> \{[\s\S]*?\n\}/;
 if (!hop.test(fetchSource)) throw new Error("Upstream outbound transport changed");
-await writeFile(filename, fetchSource.replace(hop, `async function sendHop(request: HopRequest, signal?: AbortSignal): Promise<Response> {
+const rescue = /export function shouldRescueToWiki\(error: unknown\): boolean \{[\s\S]*?\n\}/;
+if (!rescue.test(fetchSource)) throw new Error("Upstream copy-upload policy changed");
+await writeFile(filename, fetchSource.replace(rescue, "export function shouldRescueToWiki(_error: unknown): boolean { return false; }").replace(hop, `async function sendHop(request: HopRequest, signal?: AbortSignal): Promise<Response> {
   try {
     return await wikiFetch(request.url, {
       headers: { 'User-Agent': USER_AGENT, ...request.headers },

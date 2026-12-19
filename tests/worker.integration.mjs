@@ -64,11 +64,13 @@ test("workerd verifies identity and serves the upstream MCP", async (t) => {
       }
       assert.equal(url.origin, wikiOrigin);
       assert(!request.headers.has("Authorization"));
-      const params = request.method === "POST" ? new URLSearchParams(await request.text()) : url.searchParams;
+      const params = request.method !== "POST" ? url.searchParams
+        : request.headers.get("Content-Type")?.startsWith("multipart/form-data")
+          ? await request.formData() : new URLSearchParams(await request.text());
       const action = params.get("action");
       const cookie = request.headers.get("Cookie") ?? "";
       const loggedIn = cookie.includes("wikiSession=authed") && cookie.includes("wikiMarker=extra");
-      wikiCalls.push({ path: url.pathname, action, loggedIn });
+      wikiCalls.push({ path: url.pathname, action, loggedIn, text: params.get("text") });
       if (action === "login") {
         assert.equal(params.get("lgname"), "Test@Bot");
         const response = Response.json({ login: { result: "Success", lgusername: "Test" } });
@@ -169,6 +171,13 @@ test("workerd verifies identity and serves the upstream MCP", async (t) => {
   const editResult = await rpcPayload(edit);
   assert(!editResult.result.isError, JSON.stringify(editResult));
   assert(wikiCalls.some(({ action, loggedIn }) => action === "edit" && loggedIn));
+  const longerText = "multipart test ".repeat(700);
+  const largeEdit = await rpc("tools/call", {
+    name: "create-page", arguments: { wiki: "localized", title: "Mock multipart page", source: longerText },
+  }, access_token);
+  const multipart = await rpcPayload(largeEdit);
+  assert(!multipart.result.isError, JSON.stringify(multipart));
+  assert(wikiCalls.some(({ action, text }) => action === "edit" && text === longerText));
   const renewed = await call("/token", {
     method: "POST", body: new URLSearchParams({ client_id, grant_type: "refresh_token", refresh_token, resource: `${origin}/mcp` }),
   });

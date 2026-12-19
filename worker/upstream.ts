@@ -14,6 +14,7 @@ import { WikiProbeImpl } from "../.worker-upstream/src/wikis/wikiProbe.ts";
 import { WikiRegistryImpl } from "../.worker-upstream/src/wikis/wikiRegistry.ts";
 import { cdnOrigins, configuredWikis, type Bindings } from "./config.ts";
 import { allowedOutbound, withAllowedOrigins } from "./transport.ts";
+import "./multipart.ts";
 
 function createMwn(options: MwnOptions): Mwn {
   const bot = new Mwn(options);
