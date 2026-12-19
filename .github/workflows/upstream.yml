@@ -6,17 +6,22 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  propose:
+  verify:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.upstream.outputs.tag }}
+      branch: ${{ steps.upstream.outputs.branch }}
+      source: ${{ steps.upstream.outputs.source }}
+      checks: ${{ steps.checks.outcome }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: main
           submodules: recursive
+          persist-credentials: false
       - id: upstream
         shell: bash
         run: |
@@ -41,6 +46,7 @@ jobs:
           {
             echo "tag=$tag"
             echo "branch=$branch"
+            echo "source=$source"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v6
         if: steps.upstream.outputs.tag != ''
@@ -53,17 +59,29 @@ jobs:
         run: npm ci && npm run check && npm test && npm run test:worker
         env:
           WRANGLER_SEND_METRICS: "false"
-      - if: steps.upstream.outputs.tag != ''
-        env:
+  propose:
+    needs: verify
+    if: needs.verify.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.upstream.outputs.tag }}
-          BRANCH: ${{ steps.upstream.outputs.branch }}
-          CHECKS: ${{ steps.checks.outcome }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          BRANCH: ${{ needs.verify.outputs.branch }}
+          SOURCE: ${{ needs.verify.outputs.source }}
+          CHECKS: ${{ needs.verify.outputs.checks }}
         run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
           git switch -c "$BRANCH"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add vendor/mediawiki-mcp-server
+          git update-index --cacheinfo 160000,"$SOURCE",vendor/mediawiki-mcp-server
           git commit -m "Update ProfessionalWiki MediaWiki MCP to $TAG"
           git push origin "$BRANCH"
           args=()
