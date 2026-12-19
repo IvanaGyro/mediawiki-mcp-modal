@@ -1,0 +1,3 @@
+[submodule "vendor/mediawiki-mcp-server"]
+	path = vendor/mediawiki-mcp-server
+	url = https://github.com/ProfessionalWiki/MediaWiki-MCP-Server.git
